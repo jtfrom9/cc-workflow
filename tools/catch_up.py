@@ -120,10 +120,15 @@ def prompt_text(obj: dict, exclude_compact: bool = False) -> str | None:
     return text
 
 
+_INPUT_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+
+def _input_total(usage: dict) -> int:
+    return sum(int(usage.get(k) or 0) for k in _INPUT_KEYS)
+
+
 def _ctx_total(usage: dict) -> int:
-    return sum(int(usage.get(k) or 0) for k in (
-        "input_tokens", "cache_read_input_tokens",
-        "cache_creation_input_tokens", "output_tokens"))
+    return _input_total(usage) + int(usage.get("output_tokens") or 0)
 
 
 def parse_session(objs, session_id: str, exclude_compact: bool = False) -> list[dict]:
@@ -149,7 +154,7 @@ def parse_session(objs, session_id: str, exclude_compact: bool = False) -> list[
             close()
             cur = {"session": session_id, "ts": obj.get("timestamp"),
                    "branch": obj.get("gitBranch"), "prompt": _clip(prompt),
-                   "_answers": [], "ctx": 0, "output": 0}
+                   "_answers": [], "ctx": 0, "input": 0, "output": 0}
             seen_ids = set()
             continue
         if cur is None or obj.get("type") != "assistant" or obj.get("isSidechain"):
@@ -167,6 +172,7 @@ def parse_session(objs, session_id: str, exclude_compact: bool = False) -> list[
             if mid not in seen_ids:
                 if mid:
                     seen_ids.add(mid)
+                cur["input"] += _input_total(usage)
                 cur["output"] += int(usage.get("output_tokens") or 0)
     close()
     return turns
@@ -337,6 +343,7 @@ def attach_stats(rows: list[dict], assigned: dict[str, list[dict]]) -> None:
         ts = assigned.get(row["id"], [])
         row["stats"] = {"turns": len(ts),
                         "max_ctx": max((t["ctx"] for t in ts), default=0),
+                        "input": sum(t.get("input", 0) for t in ts),
                         "output": sum(t["output"] for t in ts)}
 
 

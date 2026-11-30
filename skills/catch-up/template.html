@@ -97,7 +97,7 @@ tr.conv > td { background: var(--bg); padding: 12px 14px 16px; }
 
   <div class="toolbar">
     <div class="seg" id="filters" role="group" aria-label="状況で絞り込み"></div>
-    <label class="toggle" for="show-stats"><input type="checkbox" id="show-stats"> 往復・最大コンテキスト・出力合計</label>
+    <label class="toggle" for="show-stats"><input type="checkbox" id="show-stats"> 往復・トークン</label>
   </div>
 
   <div class="table-box">
@@ -130,6 +130,7 @@ const DATA = /*__CATCHUP_DATA__*/null;
     { key: "action", label: "対応が必要なこと", width: 340 },
     { key: "turns", label: "往復", width: 70, stat: true },
     { key: "ctx", label: "最大コンテキスト", width: 120, stat: true },
+    { key: "in", label: "入力合計", width: 100, stat: true },
     { key: "out", label: "出力合計", width: 100, stat: true },
   ];
 
@@ -275,6 +276,7 @@ const DATA = /*__CATCHUP_DATA__*/null;
         return `<td>${r.action ? `<div class="action">${esc(r.action)}</div>` : ""}${r.note ? `<div class="note">${esc(r.note)}</div>` : ""}</td>`;
       case "turns": return `<td class="mono num">${st.turns || "–"}</td>`;
       case "ctx": return `<td class="mono num">${kfmt(st.max_ctx)}</td>`;
+      case "in": return `<td class="mono num">${kfmt(st.input)}</td>`;
       case "out": return `<td class="mono num">${kfmt(st.output)}</td>`;
     }
     return "<td></td>";
@@ -325,6 +327,7 @@ const DATA = /*__CATCHUP_DATA__*/null;
             ${t.branch ? `<span class="mono">${esc(t.branch)}</span>` : ""}
             ${(t.basis || []).map(b => `<span class="basis">${esc(BASIS[b] || b)}</span>`).join("")}
             <span>その時点のコンテキスト <b class="mono">${kfmt(t.ctx)}</b></span>
+            <span>この往復の入力 <b class="mono">${kfmt(t.input)}</b></span>
             <span>この往復の出力 <b class="mono">${kfmt(t.output)}</b></span>
           </div>
           <div class="who">プロンプト</div>

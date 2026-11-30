@@ -174,6 +174,8 @@ class ParseSessionTests(unittest.TestCase):
         t0 = cu.parse_session(self.objs(), "s1")[0]
         self.assertEqual(t0["ctx"], 1 + 200 + 20 + 30)
         self.assertEqual(t0["output"], 7 + 30)
+        # Input is summed over every API call (unique message id) in the turn.
+        self.assertEqual(t0["input"], (10 + 100 + 5) + (1 + 200 + 20))
 
     def compacted(self):
         summary = user("This session is being continued from a previous conversation. "
@@ -201,7 +203,7 @@ class ParseSessionTests(unittest.TestCase):
 
     def test_turn_without_usage(self):
         turns = cu.parse_session([user("hi", "2026-11-28T00:00:00Z")], "s1")
-        self.assertEqual((turns[0]["ctx"], turns[0]["output"]), (0, 0))
+        self.assertEqual((turns[0]["ctx"], turns[0]["output"], turns[0]["input"]), (0, 0, 0))
 
 
 # ----------------------------------------------------------------------
@@ -301,11 +303,11 @@ class AssignTurnsTests(unittest.TestCase):
                              [pr(43, "feature/22-x")], [], [], set(), START, END, NOW, 7)
         turns = [
             {"ts": "2026-11-28T00:00:00Z", "branch": "feature/22-x", "refs": [], "ctx": 100,
-             "output": 5, "prompt": "p1", "answer": "a1", "session": "s1"},
+             "output": 5, "input": 1000, "prompt": "p1", "answer": "a1", "session": "s1"},
             {"ts": "2026-11-28T01:00:00Z", "branch": "main", "refs": [43, 30], "ctx": 300,
-             "output": 7, "prompt": "p2", "answer": "a2", "session": "s1"},
+             "output": 7, "input": 3000, "prompt": "p2", "answer": "a2", "session": "s1"},
             {"ts": "2026-11-28T02:00:00Z", "branch": "main", "refs": [], "ctx": 1,
-             "output": 1, "prompt": "p3", "answer": "a3", "session": "s1"},
+             "output": 1, "input": 9, "prompt": "p3", "answer": "a3", "session": "s1"},
         ]
         got = cu.assign_turns(rows, turns)
         self.assertEqual([t["prompt"] for t in got["i22"]], ["p1", "p2"])
@@ -316,7 +318,7 @@ class AssignTurnsTests(unittest.TestCase):
 
         cu.attach_stats(rows, got)
         r = by_id(rows)["i22"]
-        self.assertEqual(r["stats"], {"turns": 2, "max_ctx": 300, "output": 12})
+        self.assertEqual(r["stats"], {"turns": 2, "max_ctx": 300, "input": 4000, "output": 12})
         self.assertEqual(by_id(rows)["i30"]["stats"]["turns"], 1)
 
 
