@@ -8,7 +8,7 @@
     {
       "name": "cc-workflow",
       "source": "./",
-      "description": "CLAUDE.md injection, auto review/dev loops, daily reports, and a usage-aware status line for Claude Code."
+      "description": "CLAUDE.md injection, auto review/dev loops, daily reports, issue-centric catch-up, and a usage-aware status line for Claude Code."
     }
   ]
 }

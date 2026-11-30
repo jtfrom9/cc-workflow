@@ -1,0 +1,122 @@
+---
+name: catch-up
+description: >-
+  GitHub の issue/PR を単位に、作業の状況・進捗・放置を一覧にする。Claude Code のセッション
+  （transcript）と GitHub の状態を突き合わせ、issue 単位の一覧ページ（HTML / Artifact）と
+  ターミナルの短い要約を出す。ユーザが「何やってたっけ」「キャッチアップして」
+  「放置してるのある？」「catch-up」等、離れていた作業の状況把握を求めたとき、または
+  `/cc-workflow:catch-up` で起動する。直近の 1 日の要約だけを求める「日報」は daily-report を使う。
+allowed-tools: Bash, Read, Write, Artifact
+---
+
+# catch-up
+
+作業から離れて戻ってきたときに、**何をしていたか／どこまで進んだか／放置がないか** を
+issue 単位でまとめる。事実の収集と描画は決定的ヘルパ `tools/catch_up.py` に任せ、
+**「対応が必要なこと」の判断だけ自分で行う**。
+
+ヘルパは `${CLAUDE_PLUGIN_ROOT}/tools/catch_up.py` にある。以下の `catch_up.py` は
+実際にはこの絶対パスで呼ぶこと（`python3 "${CLAUDE_PLUGIN_ROOT}/tools/catch_up.py" …`）。
+
+## 引数の読み替え
+
+範囲などは自然文でも受け付け、ヘルパの引数に読み替える。
+
+| ユーザの言い方 | 引数 |
+|---|---|
+| 「3日分」「この3日」 | `collect --days 3` |
+| 「この1週間」（既定） | `collect --days 7` |
+| 「11/20 から」「11/20〜11/25」 | `collect --since 2026-11-20 [--until 2026-11-25]` |
+| 「会話なしで」 | `render --no-conversations` |
+| 別リポジトリを指定 | `collect --repo owner/name` |
+
+## 手順
+
+### 1. 集める（事実のみ）
+
+```sh
+python3 catch_up.py collect [--days N | --since YYYY-MM-DD [--until …]] [--repo owner/name]
+```
+
+- 標準出力に出力ディレクトリ `DIR`（`~/.cc-workflow/reports/<project>/<run-id>/`）が出る。
+- `DIR/rows.json`: `{meta, rows}`。1 行 = issue（＋紐づく PR）、または issue に紐づかない PR。
+  各行に `status`（`merged` / `open` / `closed` / `no-pr`）、時刻、ブランチ、自動の印 `flags`、
+  空の `action` / `note`、会話の集計 `stats` が入る。
+- `DIR/turns.json`: 行 id → その行に関係する往復（プロンプト・回答・ctx・出力・拾った基準）。
+- 実行中のこのセッションは自動で除外される（`--exclude-session <sid>` で明示も可）。
+- `gh` の認証が無い・リポジトリでない等で失敗したら、エラーをそのまま伝えて終了する。
+
+`flags` の意味:
+
+| flag | 意味 |
+|---|---|
+| `merged-but-issue-open` | PR はマージ済みだが issue が Open のまま（閉じ忘れの可能性） |
+| `pr-open` | PR が Open |
+| `conflict` | Open の PR がコンフリクトしている |
+| `no-pr` | Open の issue に PR が無い |
+| `branch-local-only` | issue 番号のブランチがローカルにだけあり、push されていない |
+| `long-open` | 作成から `--stale-days`（既定 7）日以上 Open のまま（`age_days` に日数） |
+
+### 2. 「対応が必要なこと」を書く（判断）
+
+`rows.json` を読み、必要に応じて `turns.json` の該当行の会話も読んで、各行に
+`action`（対応が必要なこと）と `note`（補足）を付ける。
+
+- `action` は **ユーザが次に手を動かすべきこと** だけ。無ければ空のままにする（空の行は
+  「対応が必要」に数えない）。例: 「コンフリクトなし、マージ待ち」「#27 はマージ済みだが
+  #20 が Open → 閉じ忘れ？」「ブランチがローカルにだけある（push されていない）」
+  「12 日前から Open のまま」
+- `note` は状況の補足。例: 「重複でクローズ（#34 に統合）」「前提の #38 は完了。着手できる」
+- `flags` は手掛かりで、そのまま action にしなくてよい。会話から事情が分かれば
+  （意図的に保留、別 PR で対応済み 等）それを優先する。
+- 書いた内容は JSON（`{"<row id>": {"action": "…", "note": "…"}}`）にしてスクラッチパッドに
+  保存し、次で反映する。存在しない行 id があると終了コード 1 で知らせる。
+
+```sh
+python3 catch_up.py annotate DIR --file <notes.json>
+```
+
+### 3. 描く・公開する
+
+```sh
+python3 catch_up.py render DIR [--no-conversations]
+```
+
+`DIR/index.html` ができる（会話は `turns.json` を fetch して表示する）。
+
+**会話の本文には transcript の内容がそのまま載る。** 公開前に `turns.json` を流し読みし、
+秘密情報（トークン・パスワード・顧客データ等）が含まれていないか確認する。気になるものが
+あればユーザに伝え、`--no-conversations` を提案する。Artifact は非公開で作られるが、
+共有する前にも確認するようユーザに伝える。
+
+**Artifact ツールがある場合:**
+
+1. Artifact ツールは作業ディレクトリかスクラッチパッドの中のファイルしか送れないので、
+   `index.html` と `turns.json` をスクラッチパッドの `catch-up/` にコピーする。
+2. 前回の URL を確認する: `python3 catch_up.py artifact-url`
+   （同じプロジェクトでは前回の Artifact を更新する。何も出なければ新規）。
+3. 公開する。`file_path` はコピーした `index.html`、`files` は
+   `{"turns.json": "<コピーした turns.json>"}`（`--no-conversations` のときは不要）。
+   前回の URL があれば `url` に渡して更新する（先に `action: "read"` で読んでおく）。
+   新規なら `icon` は `list`。
+4. 返ってきた URL を保存する: `python3 catch_up.py artifact-url --set <URL>`
+
+**Artifact ツールが無い場合:** `render DIR --inline` で会話を埋め込んだ HTML を作り、
+`DIR/index.html` のパスを伝える。
+
+### 4. ターミナルの要約
+
+```sh
+python3 catch_up.py summary DIR [--url <Artifact の URL>]
+```
+
+出力をそのまま返す（件数の 1 行・対応が必要なもの・リンク）。前置きは付けない。
+
+## ページの機能（`template.html`）
+
+- 列: 会話（ボタンで展開）／日時 (UTC)（見出しで昇順・降順）／issue／PR・ブランチ／状況／
+  対応が必要なこと（要対応の行は左端に印）／往復・最大コンテキスト・出力合計（チェックで表示）
+- 状況での絞り込み（すべて／対応が必要／マージ済み／Open／クローズ／PR なし）
+- 列幅はドラッグで変更、ダブルクリックで初期幅に戻す
+- 絞り込み・並び順・列幅・表示設定は localStorage に保存
+- 会話の各往復に、その時点のコンテキスト・その往復の出力・拾った基準（ブランチ一致／番号に言及）を表示

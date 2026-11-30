@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-Plugin-D97757)](https://claude.com/code)
 
-Claude Code の作業を支援する設定プラグイン。同梱 `CLAUDE.md` のセッション注入、自動レビュー・自動開発ループ、直近セッションの日報、コンテキスト窓とレート制限を表示するステータスラインを提供する。
+Claude Code の作業を支援する設定プラグイン。同梱 `CLAUDE.md` のセッション注入、自動レビュー・自動開発ループ、直近セッションの日報、issue 単位の作業キャッチアップ、コンテキスト窓とレート制限を表示するステータスラインを提供する。
 
 ## 動作要件
 
@@ -83,6 +83,25 @@ PR を作る。その後も issue/PR コメントを監視し、指示（追加�
 - 全プロジェクト横断（`--all-projects`）、窓の長さ（`--hours N`）、特定日（`--date YYYY-MM-DD`）を指定できる。
 - transcript を読むだけで、`~/.cc-workflow/` には何も書き込まない。
 
+### キャッチアップ（`catch-up` スキル）
+
+「何やってたっけ」「キャッチアップして」「放置してるのある？」、または `/cc-workflow:catch-up` で
+起動する。Claude Code のセッション（transcript）と GitHub の issue/PR を突き合わせ、
+**issue 単位の一覧ページ**（Artifact / HTML）と **ターミナルの短い要約** を出す。
+
+- 既定は起動ディレクトリのプロジェクト＋その worktree・直近 7 日。「3日分」「会話なしで」などの
+  自然文を `--days 3` / `--no-conversations` に読み替える。
+- 収集・描画は `tools/catch_up.py`（`collect` → `annotate` → `render` → `summary`）が担い、
+  「対応が必要なこと」は Claude が自動の印（マージ済みだが issue が Open、PR なし、
+  push されていないブランチ、長期間 Open 等）と会話から判断して書く。
+- ページは状況での絞り込み、日時の並び替え、列幅の変更、会話（往復ごとのコンテキスト・出力
+  トークン付き）の展開に対応し、表示設定はブラウザに保存される。
+- 会話の本文は transcript の内容がそのまま載るので、共有する前に中身を確認すること。
+- 結果は `~/.cc-workflow/reports/<project>/<run-id>/` に保存し、同じプロジェクトでは前回の
+  Artifact を更新する。
+
+`gh` CLI のインストールと認証が必要。
+
 ### ステータスライン
 
 `tools/status_line.py` を `~/.claude/settings.json` の `statusLine` に設定すると、
@@ -111,7 +130,7 @@ PR を作る。その後も issue/PR コメントを監視し、指示（追加�
 
 ## 保存されるデータ
 
-このプラグインは `~/.cc-workflow/` にランタイム状態を保存する。`auto-review-loop` の run 状態（`reviews/`）、セッション毎の sentinel（`state/`）が対象。詳細は [ストレージレイアウト](docs/storage-layout.md) を参照。
+このプラグインは `~/.cc-workflow/` にランタイム状態を保存する。`auto-review-loop` の run 状態（`reviews/`）、`catch-up` の収集結果とページ（`reports/`）、セッション毎の sentinel（`state/`）が対象。詳細は [ストレージレイアウト](docs/storage-layout.md) を参照。
 
 ## ドキュメント
 

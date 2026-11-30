@@ -1,0 +1,348 @@
+<title>Catch-up</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+JP:wght@400;500;700&display=swap">
+<style>
+/* Layout: one sticky toolbar over a single full-width issue table; conversation rows expand inline. */
+:root {
+  --bg: #f6f7f9; --surface: #ffffff; --fg: #1c2330; --muted: #5d6779; --line: #dde1e8;
+  --accent: #2f5bd3; --accent-soft: #e6ecfb;
+  --merged: #7c3aed; --merged-soft: #efe7fd; --open: #16803c; --open-soft: #e2f4e8;
+  --closed: #6b7280; --closed-soft: #eceef1; --nopr: #b45309; --nopr-soft: #fcefdc;
+  --attn: #d9462b; --code-bg: #f1f3f6;
+  --font-body: "IBM Plex Sans JP", "Hiragino Sans", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #12151b; --surface: #191d25; --fg: #e3e7ee; --muted: #98a2b3; --line: #2b313c;
+  --accent: #7f9cf5; --accent-soft: #232c45;
+  --merged: #b79af7; --merged-soft: #2d2343; --open: #5cc983; --open-soft: #17301f;
+  --closed: #a3aab6; --closed-soft: #262a31; --nopr: #e7a659; --nopr-soft: #3a2a16;
+  --attn: #f07a5f; --code-bg: #20252e; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #12151b; --surface: #191d25; --fg: #e3e7ee; --muted: #98a2b3; --line: #2b313c;
+  --accent: #7f9cf5; --accent-soft: #232c45;
+  --merged: #b79af7; --merged-soft: #2d2343; --open: #5cc983; --open-soft: #17301f;
+  --closed: #a3aab6; --closed-soft: #262a31; --nopr: #e7a659; --nopr-soft: #3a2a16;
+  --attn: #f07a5f; --code-bg: #20252e; color-scheme: dark; }
+
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 14px; line-height: 1.55; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
+.wrap { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 20px 40px; display: grid; gap: 16px; }
+header { display: grid; gap: 6px; }
+h1 { margin: 0; font-size: 1.35rem; font-weight: 700; text-wrap: balance; }
+.sub { color: var(--muted); font-size: .9rem; }
+.counts { display: flex; flex-wrap: wrap; gap: 8px; }
+.count { display: inline-flex; align-items: baseline; gap: 6px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); font-size: .85rem; }
+.count b { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 1rem; }
+
+.toolbar { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--bg); padding-block: 8px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; border-bottom: 1px solid var(--line); }
+.seg { display: flex; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--surface); }
+.seg button { font: inherit; font-size: .85rem; border: 0; background: none; color: var(--fg); padding: 5px 11px; cursor: pointer; border-right: 1px solid var(--line); }
+.seg button:last-child { border-right: 0; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--surface); }
+.seg button .n { font-family: var(--font-mono); opacity: .75; margin-left: 4px; }
+label.toggle { display: inline-flex; gap: 6px; align-items: center; font-size: .85rem; color: var(--muted); cursor: pointer; }
+button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.table-box { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+table { border-collapse: collapse; table-layout: fixed; width: max-content; min-width: 100%; }
+th, td { text-align: left; vertical-align: top; padding: 9px 10px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+th { position: relative; font-size: .75rem; font-weight: 500; letter-spacing: .04em; color: var(--muted); background: var(--surface); user-select: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+th .grip { position: absolute; top: 0; right: 0; width: 7px; height: 100%; cursor: col-resize; }
+th .grip:hover, th .grip.active { background: var(--accent-soft); }
+th button.sort { font: inherit; letter-spacing: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+tbody tr.row td:first-child { box-shadow: inset 3px 0 0 transparent; }
+tbody tr.row.attn td:first-child { box-shadow: inset 3px 0 0 var(--attn); }
+tbody tr.row:hover td { background: color-mix(in srgb, var(--accent-soft) 45%, transparent); }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: .82rem; }
+.num { text-align: right; }
+.dim { color: var(--muted); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.branch { display: block; font-family: var(--font-mono); font-size: .76rem; color: var(--muted); margin-top: 2px; }
+.pill { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: .78rem; font-weight: 500; white-space: nowrap; }
+.pill.merged { color: var(--merged); background: var(--merged-soft); }
+.pill.open { color: var(--open); background: var(--open-soft); }
+.pill.closed { color: var(--closed); background: var(--closed-soft); }
+.pill.no-pr { color: var(--nopr); background: var(--nopr-soft); }
+.flags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.flag { font-family: var(--font-mono); font-size: .7rem; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+.action { font-weight: 500; }
+.note { color: var(--muted); font-size: .85rem; margin-top: 2px; }
+.conv-btn { font: inherit; font-size: .8rem; border: 1px solid var(--line); background: var(--surface); color: var(--fg); border-radius: 6px; padding: 2px 8px; cursor: pointer; white-space: nowrap; }
+.conv-btn[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent); }
+.conv-btn:disabled { opacity: .4; cursor: default; }
+.hidden-col { display: none; }
+
+tr.conv > td { background: var(--bg); padding: 12px 14px 16px; }
+.turns { display: grid; gap: 12px; max-width: 120ch; }
+.turn { display: grid; gap: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 10px 12px; min-width: 0; }
+.turn-meta { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: .78rem; color: var(--muted); align-items: center; }
+.basis { font-size: .72rem; padding: 0 6px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); }
+.msg { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .86rem; padding: 8px 10px; border-radius: 6px; max-height: 22em; overflow: auto; }
+.msg.user { background: var(--code-bg); }
+.msg.ai { border-left: 3px solid var(--line); }
+.who { font-size: .72rem; letter-spacing: .05em; color: var(--muted); }
+.empty { padding: 28px; text-align: center; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1 id="title">Catch-up</h1>
+    <div class="sub" id="sub"></div>
+    <div class="counts" id="counts"></div>
+  </header>
+
+  <div class="toolbar">
+    <div class="seg" id="filters" role="group" aria-label="状況で絞り込み"></div>
+    <label class="toggle" for="show-stats"><input type="checkbox" id="show-stats"> 往復・最大コンテキスト・出力合計</label>
+  </div>
+
+  <div class="table-box">
+    <table id="tbl">
+      <colgroup id="cols"></colgroup>
+      <thead><tr id="head"></tr></thead>
+      <tbody id="body"></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+const DATA = /*__CATCHUP_DATA__*/null;
+
+(function () {
+  const D = DATA || { meta: {}, rows: [], conversations: false };
+  const meta = D.meta || {};
+  const rows = D.rows || [];
+  const KEY = "catchup:" + (meta.project || "default");
+
+  const STATUS = { merged: "マージ済み", open: "Open", closed: "クローズ", "no-pr": "PR なし" };
+  const FILTERS = [["all", "すべて"], ["attn", "対応が必要"], ["merged", "マージ済み"],
+                   ["open", "Open"], ["closed", "クローズ"], ["no-pr", "PR なし"]];
+  const COLS = [
+    { key: "conv", label: "会話", width: 70 },
+    { key: "time", label: "日時 (UTC)", width: 150, sort: true },
+    { key: "issue", label: "issue", width: 280 },
+    { key: "pr", label: "PR・ブランチ", width: 210 },
+    { key: "status", label: "状況", width: 150 },
+    { key: "action", label: "対応が必要なこと", width: 340 },
+    { key: "turns", label: "往復", width: 70, stat: true },
+    { key: "ctx", label: "最大コンテキスト", width: 120, stat: true },
+    { key: "out", label: "出力合計", width: 100, stat: true },
+  ];
+
+  function load() {
+    try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; }
+  }
+  const saved = load();
+  const state = {
+    filter: saved.filter || "all",
+    asc: saved.asc !== undefined ? saved.asc : false,
+    stats: !!saved.stats,
+    widths: saved.widths || {},
+    open: new Set(),
+  };
+  function save() {
+    try {
+      localStorage.setItem(KEY, JSON.stringify({ filter: state.filter, asc: state.asc,
+        stats: state.stats, widths: state.widths }));
+    } catch (e) { /* storage unavailable: settings just won't persist */ }
+  }
+
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
+    c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const pad = n => String(n).padStart(2, "0");
+  function utc(ts, withYear) {
+    if (!ts) return "";
+    const d = new Date(ts);
+    if (isNaN(d)) return "";
+    const md = pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate());
+    return (withYear ? d.getUTCFullYear() + "-" : "") + md + " " + pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
+  }
+  function kfmt(n) {
+    if (!n) return "–";
+    if (n >= 1e6) return (n / 1e6).toFixed(2) + "M";
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + "k";
+    return String(n);
+  }
+  const attn = r => !!(r.action && r.action.trim());
+  function matches(r) {
+    if (state.filter === "all") return true;
+    if (state.filter === "attn") return attn(r);
+    return r.status === state.filter;
+  }
+
+  // Header
+  document.getElementById("title").textContent = "Catch-up" + (meta.project ? " · " + meta.project : "");
+  const span = meta.start ? utc(meta.start, true) + " – " + utc(meta.end, true) + " UTC" : "";
+  document.getElementById("sub").textContent = [meta.repo, span,
+    meta.generated_at ? "生成 " + utc(meta.generated_at, true) : ""].filter(Boolean).join(" ・ ");
+  const cnt = k => rows.filter(r => r.status === k).length;
+  document.getElementById("counts").innerHTML = [
+    ["対応が必要", rows.filter(attn).length], ["マージ済み", cnt("merged")],
+    ["Open の PR", cnt("open")], ["PR なし", cnt("no-pr")], ["クローズ", cnt("closed")],
+  ].map(([l, n]) => `<span class="count">${l}<b>${n}</b></span>`).join("");
+
+  // Filters
+  const fbox = document.getElementById("filters");
+  function drawFilters() {
+    fbox.innerHTML = FILTERS.map(([k, l]) => {
+      const n = k === "all" ? rows.length : k === "attn" ? rows.filter(attn).length : cnt(k);
+      return `<button type="button" data-f="${k}" aria-pressed="${state.filter === k}">${l}<span class="n">${n}</span></button>`;
+    }).join("");
+  }
+  fbox.addEventListener("click", e => {
+    const b = e.target.closest("button[data-f]");
+    if (!b) return;
+    state.filter = b.dataset.f; save(); drawFilters(); drawBody();
+  });
+
+  // Stats toggle
+  const statsBox = document.getElementById("show-stats");
+  statsBox.checked = state.stats;
+  statsBox.addEventListener("change", () => { state.stats = statsBox.checked; save(); drawHead(); drawBody(); });
+
+  // Columns, header, resizing
+  const visibleCols = () => COLS.filter(c => (!c.stat || state.stats) && (c.key !== "conv" || D.conversations));
+  function drawHead() {
+    const cols = visibleCols();
+    document.getElementById("cols").innerHTML = cols.map(c =>
+      `<col data-k="${c.key}" style="width:${state.widths[c.key] || c.width}px">`).join("");
+    document.getElementById("head").innerHTML = cols.map(c => {
+      const label = c.sort
+        ? `<button type="button" class="sort" id="sort-btn" title="並び順を切り替え">${c.label} ${state.asc ? "▲" : "▼"}</button>`
+        : esc(c.label);
+      return `<th scope="col" data-k="${c.key}">${label}<span class="grip" data-k="${c.key}" title="ドラッグで幅を変更・ダブルクリックで戻す"></span></th>`;
+    }).join("");
+    const sb = document.getElementById("sort-btn");
+    if (sb) sb.addEventListener("click", () => { state.asc = !state.asc; save(); drawHead(); drawBody(); });
+  }
+  const head = document.getElementById("head");
+  head.addEventListener("pointerdown", e => {
+    const g = e.target.closest(".grip");
+    if (!g) return;
+    e.preventDefault();
+    const k = g.dataset.k;
+    const col = document.querySelector(`col[data-k="${k}"]`);
+    const startX = e.clientX, startW = col.getBoundingClientRect().width || parseFloat(col.style.width);
+    g.classList.add("active");
+    g.setPointerCapture(e.pointerId);
+    const move = ev => {
+      const w = Math.max(48, Math.round(startW + ev.clientX - startX));
+      col.style.width = w + "px"; state.widths[k] = w;
+    };
+    const up = () => {
+      g.classList.remove("active");
+      g.removeEventListener("pointermove", move); g.removeEventListener("pointerup", up);
+      save();
+    };
+    g.addEventListener("pointermove", move); g.addEventListener("pointerup", up);
+  });
+  head.addEventListener("dblclick", e => {
+    const g = e.target.closest(".grip");
+    if (!g) return;
+    delete state.widths[g.dataset.k]; save(); drawHead();
+  });
+
+  // Body
+  function cell(c, r) {
+    const st = r.stats || {};
+    switch (c.key) {
+      case "conv": {
+        const has = TURN_COUNT(r) > 0;
+        return `<td><button type="button" class="conv-btn" data-row="${esc(r.id)}" aria-expanded="${state.open.has(r.id)}" ${has ? "" : "disabled"}>会話${has ? " " + TURN_COUNT(r) : ""}</button></td>`;
+      }
+      case "time":
+        return `<td class="mono">${esc(utc(r.start))}${r.end ? `<br><span class="dim">→ ${esc(utc(r.end))}</span>` : ""}</td>`;
+      case "issue":
+        return r.issue
+          ? `<td><a href="${esc(r.issue.url)}" target="_blank" rel="noopener" class="mono">#${r.issue.number}</a> ${esc(r.issue.title)}</td>`
+          : `<td class="dim">–</td>`;
+      case "pr": {
+        const p = r.pr;
+        const others = (r.other_prs || []).map(n => "#" + n).join(", ");
+        const link = p ? `<a href="${esc(p.url)}" target="_blank" rel="noopener" class="mono">#${p.number}</a>` : "";
+        const title = p && !r.issue ? " " + esc(p.title) : "";
+        return `<td>${link}${title}${r.branch ? `<span class="branch">${esc(r.branch)}</span>` : ""}${others ? `<span class="branch">他の PR: ${esc(others)}</span>` : ""}</td>`;
+      }
+      case "status": {
+        const flags = (r.flags || []).map(f => `<span class="flag">${esc(f)}</span>`).join("");
+        return `<td><span class="pill ${esc(r.status)}">${esc(STATUS[r.status] || r.status)}</span>${flags ? `<div class="flags">${flags}</div>` : ""}</td>`;
+      }
+      case "action":
+        return `<td>${r.action ? `<div class="action">${esc(r.action)}</div>` : ""}${r.note ? `<div class="note">${esc(r.note)}</div>` : ""}</td>`;
+      case "turns": return `<td class="mono num">${st.turns || "–"}</td>`;
+      case "ctx": return `<td class="mono num">${kfmt(st.max_ctx)}</td>`;
+      case "out": return `<td class="mono num">${kfmt(st.output)}</td>`;
+    }
+    return "<td></td>";
+  }
+  const TURN_COUNT = r => (r.stats && r.stats.turns) || 0;
+
+  function drawBody() {
+    const cols = visibleCols();
+    const list = rows.filter(matches).slice().sort((a, b) => {
+      const x = a.start || "", y = b.start || "";
+      return state.asc ? x.localeCompare(y) : y.localeCompare(x);
+    });
+    const body = document.getElementById("body");
+    if (!list.length) {
+      body.innerHTML = `<tr><td colspan="${cols.length}" class="empty">この条件に当てはまる行はありません</td></tr>`;
+      return;
+    }
+    body.innerHTML = list.map(r => {
+      const main = `<tr class="row${attn(r) ? " attn" : ""}" data-id="${esc(r.id)}">${cols.map(c => cell(c, r)).join("")}</tr>`;
+      return main + (state.open.has(r.id) ? convRow(r, cols.length) : "");
+    }).join("");
+  }
+
+  // Conversations
+  let turnsCache = D.turns || null;
+  let turnsError = "";
+  function loadTurns() {
+    if (turnsCache || !D.turnsUrl) return Promise.resolve();
+    return fetch(D.turnsUrl).then(r => {
+      if (!r.ok) throw new Error(r.status);
+      return r.json();
+    }).then(j => { turnsCache = j; }).catch(() => {
+      turnsError = "会話データ（turns.json）を読み込めませんでした。ファイルとして直接開いた場合は render --inline で作り直してください。";
+    });
+  }
+  const BASIS = { branch: "ブランチ一致", mention: "番号に言及" };
+  function convRow(r, span) {
+    let inner;
+    if (turnsError) inner = `<div class="dim">${esc(turnsError)}</div>`;
+    else if (!turnsCache) inner = `<div class="dim">読み込み中…</div>`;
+    else {
+      const ts = turnsCache[r.id] || [];
+      inner = ts.length ? ts.map(t => `
+        <div class="turn">
+          <div class="turn-meta">
+            <span class="mono">${esc(utc(t.ts, true))}</span>
+            <span class="mono">${esc((t.session || "").slice(0, 8))}</span>
+            ${t.branch ? `<span class="mono">${esc(t.branch)}</span>` : ""}
+            ${(t.basis || []).map(b => `<span class="basis">${esc(BASIS[b] || b)}</span>`).join("")}
+            <span>その時点のコンテキスト <b class="mono">${kfmt(t.ctx)}</b></span>
+            <span>この往復の出力 <b class="mono">${kfmt(t.output)}</b></span>
+          </div>
+          <div class="who">プロンプト</div>
+          <div class="msg user">${esc(t.prompt)}</div>
+          ${t.answer ? `<div class="who">回答</div><div class="msg ai">${esc(t.answer)}</div>` : ""}
+        </div>`).join("") : `<div class="dim">この行に関係する会話はありません</div>`;
+    }
+    return `<tr class="conv" data-for="${esc(r.id)}"><td colspan="${span}"><div class="turns">${inner}</div></td></tr>`;
+  }
+  document.getElementById("body").addEventListener("click", e => {
+    const b = e.target.closest(".conv-btn");
+    if (!b) return;
+    const id = b.dataset.row;
+    if (state.open.has(id)) state.open.delete(id); else state.open.add(id);
+    drawBody();
+    loadTurns().then(drawBody);
+  });
+
+  drawFilters(); drawHead(); drawBody();
+})();
+</script>

@@ -7,6 +7,9 @@
 ├── reviews/<project>/<run-id>/ ← auto-review-loop の run 状態
 │   ├── state.json              ← ラウンド・reviewer×perspective・指摘・解消状況
 │   └── round-<n>/              ← 各ラウンドのレビュー全文（<reviewer>-<perspective>.md）
+├── reports/<project>/          ← catch-up の収集結果とページ
+│   ├── <run-id>/               ← rows.json・turns.json・index.html
+│   └── artifact-url            ← 前回公開した Artifact の URL（次回はこれを更新する）
 ├── state/<session-id>/         ← セッション毎の sentinel
 │   ├── cwd                     ← セッション起動時の cwd（SessionStart で記録）
 │   └── open_review_run         ← 現在「開いている」auto-review-loop の run-id
@@ -21,6 +24,14 @@
 レビュー全文は `round-<n>/<reviewer>-<perspective>.md` に保存される。作業コンテキストには
 要約だけを載せ、全文はこのファイル群を参照する。現在進行中の run は
 `state/<sid>/open_review_run` が指す。run の `<project>` 解決は起動時 cwd のベース名。
+
+## catch-up の収集結果
+
+`catch-up` スキルは実行ごとに `reports/<project>/<run-id>/` を作る。`<run-id>` は
+`<yymmdd>-<HHMMSS>`。`rows.json` は issue（＋紐づく PR）単位の状態・自動の印・Claude が書いた
+「対応が必要なこと」、`turns.json` は行ごとの会話（transcript の本文を含む）、`index.html` は
+それらを描いたページ。`<project>` は auto-review-loop と同じく起動時 cwd のベース名。
+古い run は不要なら削除してよい（`artifact-url` を消すと次回は新しい Artifact を作る）。
 
 `~/.cc-workflow/` 配下は実行時に自動で作成される。`state/` はセッション状態なので次の起動で再作成される。
 
