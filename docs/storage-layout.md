@@ -9,7 +9,7 @@
 │   └── round-<n>/              ← 各ラウンドのレビュー全文（<reviewer>-<perspective>.md）
 ├── reports/<project>/          ← catch-up の収集結果とページ
 │   ├── <run-id>/               ← rows.json・turns.json・index.html
-│   └── artifact-url            ← 前回公開した Artifact の URL（次回はこれを更新する）
+│   └── artifact-url            ← 前回公開した Artifact の URL（次回、上書きするか確認する対象）
 ├── state/<session-id>/         ← セッション毎の sentinel
 │   ├── cwd                     ← セッション起動時の cwd（SessionStart で記録）
 │   └── open_review_run         ← 現在「開いている」auto-review-loop の run-id

@@ -6,7 +6,7 @@ description: >-
   ターミナルの短い要約を出す。ユーザが「何やってたっけ」「キャッチアップして」
   「放置してるのある？」「catch-up」等、離れていた作業の状況把握を求めたとき、または
   `/cc-workflow:catch-up` で起動する。直近の 1 日の要約だけを求める「日報」は daily-report を使う。
-allowed-tools: Bash, Read, Write, Artifact
+allowed-tools: Bash, Read, Write, Artifact, AskUserQuestion
 ---
 
 # catch-up
@@ -98,13 +98,18 @@ python3 catch_up.py render DIR [--no-conversations]
 
 1. Artifact ツールは作業ディレクトリかスクラッチパッドの中のファイルしか送れないので、
    `index.html` と `turns.json` をスクラッチパッドの `catch-up/` にコピーする。
-2. 前回の URL を確認する: `python3 catch_up.py artifact-url`
-   （同じプロジェクトでは前回の Artifact を更新する。何も出なければ新規）。
-3. 公開する。`file_path` はコピーした `index.html`、`files` は
+2. 前回の URL を確認する: `python3 catch_up.py artifact-url`。何も出なければ新規に公開する。
+3. 前回の URL があれば、`action: "read"` でその Artifact を読む。
+   - 読めない（削除済み・リンク切れ）なら、確認せずに新規に公開する。
+   - 読めたら、**上書きするか、別の Artifact にするかを AskUserQuestion でユーザに確認する**。
+     質問には前回の Artifact のタイトル（プロジェクト名と期間が入っている）と URL を載せ、
+     今回の期間と見比べられるようにする。選択肢は「上書きする」と「別の Artifact にする」。
+   - ユーザが起動時の指示ですでに選んでいる（「上書きで」「新しく作って」等）なら、確認せずにそれに従う。
+4. 公開する。`file_path` はコピーした `index.html`、`files` は
    `{"turns.json": "<コピーした turns.json>"}`（`--no-conversations` のときは不要）。
-   前回の URL があれば `url` に渡して更新する（先に `action: "read"` で読んでおく）。
-   新規なら `icon` は `list`。
-4. 返ってきた URL を保存する: `python3 catch_up.py artifact-url --set <URL>`
+   上書きなら前回の URL を `url` に渡す。新規・別の Artifact なら `url` を渡さず、`icon` は `list`。
+5. 返ってきた URL を保存する: `python3 catch_up.py artifact-url --set <URL>`。
+   別の Artifact にした場合も、新しい URL で置き換える（次回の確認はこの新しい方が対象になる）。
 
 **Artifact ツールが無い場合:** `render DIR --inline` で会話を埋め込んだ HTML を作り、
 `DIR/index.html` のパスを伝える。
