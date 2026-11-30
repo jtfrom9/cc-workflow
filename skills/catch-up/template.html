@@ -28,7 +28,7 @@
 
 body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 14px; line-height: 1.55; }
 body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
-.wrap { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 20px 40px; display: grid; gap: 16px; }
+.wrap { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 20px 96px; display: grid; gap: 16px; }
 header { display: grid; gap: 6px; }
 h1 { margin: 0; font-size: 1.35rem; font-weight: 700; text-wrap: balance; }
 .sub { color: var(--muted); font-size: .9rem; }
@@ -85,6 +85,18 @@ tr.conv > td { background: var(--bg); padding: 12px 14px 16px; }
 .msg.ai { border-left: 3px solid var(--line); }
 .who { font-size: .72rem; letter-spacing: .05em; color: var(--muted); }
 .empty { padding: 28px; text-align: center; color: var(--muted); }
+.turn-no { font-family: var(--font-mono); font-weight: 500; color: var(--fg); }
+.outline { margin: 0; padding: 8px 10px; list-style: none; display: grid; gap: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); max-height: 14em; overflow: auto; }
+.outline-title { font-size: .72rem; letter-spacing: .05em; color: var(--muted); }
+.outline button { font: inherit; font-size: .82rem; width: 100%; text-align: left; display: flex; gap: 10px; border: 0; background: none; color: var(--fg); padding: 3px 6px; border-radius: 4px; cursor: pointer; min-width: 0; }
+.outline button:hover { background: var(--accent-soft); }
+.outline .o-time { font-family: var(--font-mono); color: var(--muted); white-space: nowrap; flex: none; }
+.outline .o-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.turn.flash { border-color: var(--accent); }
+.jump { position: fixed; z-index: 6; right: calc(16px + env(safe-area-inset-right, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); display: flex; align-items: center; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: 0 4px 16px color-mix(in srgb, var(--fg) 14%, transparent); }
+.jump button { font: inherit; font-size: .82rem; border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+.jump button:disabled { opacity: .4; cursor: default; }
+.jump .pos { font-family: var(--font-mono); font-size: .8rem; color: var(--muted); padding: 0 6px; min-width: 5.5em; text-align: center; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 
@@ -108,6 +120,13 @@ tr.conv > td { background: var(--bg); padding: 12px 14px 16px; }
     </table>
   </div>
 </div>
+
+<nav class="jump" id="jump" aria-label="会話の移動" hidden>
+  <button type="button" id="jump-prev" title="前の往復へ">▲ 前へ</button>
+  <span class="pos" id="jump-pos"></span>
+  <button type="button" id="jump-next" title="次の往復へ">▼ 次へ</button>
+  <button type="button" id="jump-row" title="この会話の行へ戻る">行へ戻る</button>
+</nav>
 
 <script>
 const DATA = /*__CATCHUP_DATA__*/null;
@@ -319,9 +338,16 @@ const DATA = /*__CATCHUP_DATA__*/null;
     else if (!turnsCache) inner = `<div class="dim">読み込み中…</div>`;
     else {
       const ts = turnsCache[r.id] || [];
-      inner = ts.length ? ts.map(t => `
-        <div class="turn">
+      const tid = i => `turn-${r.id}-${i}`;
+      const outline = ts.length > 1 ? `
+        <div class="outline-title">アウトライン（${ts.length} 往復）</div>
+        <ol class="outline">${ts.map((t, i) => `
+          <li><button type="button" data-jump="${esc(tid(i))}"><span class="o-time">${i + 1}. ${esc(utc(t.ts))}</span><span class="o-text">${esc((t.prompt || "").split("\n")[0])}</span></button></li>`).join("")}
+        </ol>` : "";
+      inner = ts.length ? outline + ts.map((t, i) => `
+        <div class="turn" id="${esc(tid(i))}" data-row="${esc(r.id)}">
           <div class="turn-meta">
+            <span class="turn-no">${i + 1} / ${ts.length}</span>
             <span class="mono">${esc(utc(t.ts, true))}</span>
             <span class="mono">${esc((t.session || "").slice(0, 8))}</span>
             ${t.branch ? `<span class="mono">${esc(t.branch)}</span>` : ""}
@@ -338,14 +364,71 @@ const DATA = /*__CATCHUP_DATA__*/null;
     return `<tr class="conv" data-for="${esc(r.id)}"><td colspan="${span}"><div class="turns">${inner}</div></td></tr>`;
   }
   document.getElementById("body").addEventListener("click", e => {
+    const o = e.target.closest("[data-jump]");
+    if (o) { scrollToEl(document.getElementById(o.dataset.jump), true); return; }
     const b = e.target.closest(".conv-btn");
     if (!b) return;
     const id = b.dataset.row;
     if (state.open.has(id)) state.open.delete(id); else state.open.add(id);
-    drawBody();
-    loadTurns().then(drawBody);
+    drawBody(); updateJump();
+    loadTurns().then(() => { drawBody(); updateJump(); });
   });
 
-  drawFilters(); drawHead(); drawBody();
+  // Fixed navigation between turns
+  const toolbar = document.querySelector(".toolbar");
+  const jump = document.getElementById("jump");
+  const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const topOffset = () => Math.max(0, toolbar.getBoundingClientRect().bottom) + 8;
+  function scrollToEl(el, flash) {
+    if (!el) return;
+    const y = el.getBoundingClientRect().top + window.scrollY - topOffset();
+    window.scrollTo({ top: Math.max(0, y), behavior: reduced ? "auto" : "smooth" });
+    if (flash) {
+      el.classList.add("flash");
+      setTimeout(() => el.classList.remove("flash"), 1200);
+    }
+  }
+  const allTurns = () => Array.from(document.querySelectorAll(".turn"));
+  function currentIndex(list) {
+    // The last turn whose top edge has reached the area just below the toolbar.
+    const off = topOffset() + 4;
+    let cur = -1;
+    list.forEach((el, i) => { if (el.getBoundingClientRect().top <= off) cur = i; });
+    return cur;
+  }
+  function updateJump() {
+    const list = allTurns();
+    jump.hidden = list.length === 0;
+    if (!list.length) return;
+    const cur = currentIndex(list);
+    const el = list[Math.max(cur, 0)];
+    const sameRow = list.filter(t => t.dataset.row === el.dataset.row);
+    const pos = cur < 0 ? 0 : sameRow.indexOf(el) + 1;
+    document.getElementById("jump-pos").textContent = `${pos} / ${sameRow.length}`;
+    document.getElementById("jump-prev").disabled = cur <= 0;
+    document.getElementById("jump-next").disabled = cur >= list.length - 1;
+  }
+  document.getElementById("jump-next").addEventListener("click", () => {
+    const list = allTurns();
+    scrollToEl(list[currentIndex(list) + 1], true);
+  });
+  document.getElementById("jump-prev").addEventListener("click", () => {
+    const list = allTurns();
+    scrollToEl(list[currentIndex(list) - 1], true);
+  });
+  document.getElementById("jump-row").addEventListener("click", () => {
+    const list = allTurns();
+    const el = list[Math.max(currentIndex(list), 0)];
+    if (el) scrollToEl(document.querySelector(`tr.row[data-id="${el.dataset.row}"]`), false);
+  });
+  let ticking = false;
+  window.addEventListener("scroll", () => {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(() => { ticking = false; updateJump(); });
+  }, { passive: true });
+  window.addEventListener("resize", updateJump);
+
+  drawFilters(); drawHead(); drawBody(); updateJump();
 })();
 </script>
