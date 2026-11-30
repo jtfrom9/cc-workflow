@@ -58,6 +58,31 @@ claude plugin install cc-workflow
 
 Codex をレビュアーに使う場合は Codex CLI のインストールとログインが必要。
 
+### 自走開発ループ（`auto-dev-loop` スキル）
+
+ユーザの指示文に **「自走で」/「auto dev」を明示** したとき、または
+`/cc-workflow:auto-dev-loop` を明示起動したときだけ起動する。GitHub issue から
+「いま対応できるもの」を選び、worktree 上で並行実装し、`auto-review-loop` でレビューしてから
+PR を作る。その後も issue/PR コメントを監視し、指示（追加・修正・取りやめ・マージ）に従い続ける。
+
+- GitHub への副作用（issue・ブランチ・PR・条件付きマージ）を伴うため、起動時に必ず方針を確認する。
+- 状態はローカルに持たず、`auto-dev-loop` ラベルの **トラッキング issue の description**
+  （人間向けの進捗テーブル ＋ HTML コメント内の機械可読 JSON）に置く。別マシン・別セッションからも再開できる。
+- 依存ゲート・並行枠・テーブルと状態の変換といった決定的な計算は `tools/auto_dev_loop.py` が担い、
+  判断と `gh` 操作は Claude が行う。
+- 明確な停止指示が来るまで PR/issue の確認を続ける。詳細手順は
+  [`skills/auto-dev-loop/references/playbook.md`](skills/auto-dev-loop/references/playbook.md) を参照。
+
+### 日報（`daily-report` スキル）
+
+「今日のセッションを要約して」「日報」「daily report」などで起動する。現在のプロジェクトの
+**直近 24 時間** の Claude Code セッションを、**最大 3 項目・合計 400 字以内** の日報に要約する。
+
+- transcript（`~/.claude/projects/`）からの発話抽出は `tools/daily_report.py` が行い、
+  何を残すかは Claude が判断する。
+- 全プロジェクト横断（`--all-projects`）、窓の長さ（`--hours N`）、特定日（`--date YYYY-MM-DD`）を指定できる。
+- transcript を読むだけで、`~/.cc-workflow/` には何も書き込まない。
+
 ### ステータスライン
 
 `tools/status_line.py` を `~/.claude/settings.json` の `statusLine` に設定すると、
