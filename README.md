@@ -92,7 +92,7 @@ PR を作る。その後も issue/PR コメントを監視し、指示（追加�
 - 既定は起動ディレクトリのプロジェクト＋その worktree・直近 7 日。「3日分」「会話なしで」などの
   自然文を `--days 3` / `--no-conversations` に読み替える。
 - 状況は NoIssue（issue の無い作業）／Open（issue だけで未着手）／Progress（PR・ブランチ・
-  main へのコミットのどれかがある）／Close の 4 つ。PR の有無やマージの有無では区別しない。
+  main への直接のコミットのどれかがある）／Close の 4 つ。PR の有無やマージの有無では区別しない。
 - issue の無い作業も、ブランチ単位、またはセッション内で連続する会話の区間単位で行にする。
   Claude が会話を読んで題名を付け、同じ話題の区間をまとめ、終わったかを判断する。
 - 収集・描画は `tools/catch_up.py`（`collect` → `annotate` → `render` → `summary`）が担い、

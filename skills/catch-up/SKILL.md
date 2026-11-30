@@ -47,9 +47,17 @@ python3 catch_up.py collect [--days N | --since YYYY-MM-DD [--until …]] [--rep
   - `branch`（`b:<ブランチ名>`）: issue・PR のどれにも当たらないブランチでの作業
   - `talk`（`t-<session>-<k>`）: issue のない会話。どの行にも当たらない往復を、セッションの中で
     連続する区間ごとにまとめたもの。`title` は区間の最初のプロンプトの 1 行目
-- 各行に `status`・`title`・時刻・`links`（PR とブランチの組の一覧。`local_only` は push されて
-  いないブランチ）・`commits`（issue の番号をメッセージに含む main のコミット）・自動の印 `flags`・
-  空の `action` / `note`・会話の集計 `stats` が入る。
+- 各行に `status`・`title`・時刻・`links`・自動の印 `flags`・空の `action` / `note`・
+  会話の集計 `stats` が入る。
+- `links` はその行の作業を時系列に並べたもの。各要素の `kind` は次のどれか。`merged` はマージ済み、
+  `unpushed` は push されていないもの。
+  - `pr`: PR（`pr`・`state`・head の `branch`。日時は PR の作成日時）
+  - `branch`: PR の無いブランチ。日時は main に無い最初のコミットの日時。PR を作らずに main に
+    マージして消したブランチも、マージコミット（`Merge branch '…'`）から拾う
+  - `commit`: PR を作らずに main に直接入れたコミット（`sha`・`subject`）。main の本流
+    （first-parent）のマージ以外のコミットのうち、メッセージ（本文を含む）に issue 番号があり、
+    PR のマージ・squash でできたものでも、最近マージされた 100 件の PR から rebase で入ったもの
+    でもないもの
 - `DIR/turns.json`: 行 id → その行に関係する往復（プロンプト・回答・ctx・出力・拾った基準）。
 - 実行中のこのセッションは自動で除外される（`--exclude-session <sid>` で明示も可）。
 - 既定では `/compact` 後の要約も 1 つの往復として扱う。要約は compact 前の話題の番号を多く含み、
@@ -62,7 +70,7 @@ python3 catch_up.py collect [--days N | --since YYYY-MM-DD [--until …]] [--rep
 | status | 表示 | 意味 |
 |---|---|---|
 | `noissue` | NoIssue | issue が無い作業で、まだ終わっていない（Open の PR、取り込まれていないブランチ、issue のない会話） |
-| `open` | Open | issue はあるが何も進んでいない（PR・番号付きのブランチ・番号に触れた main のコミットのどれも無い） |
+| `open` | Open | issue はあるが何も進んでいない（`links` が空。PR・番号付きのブランチ・番号に触れた main への直接のコミットのどれも無い） |
 | `progress` | Progress | issue が Open で、上のどれかがある |
 | `closed` | Close | issue がクローズ済み。issue が無い場合は、PR がクローズ・マージされた、ブランチが main に取り込まれた・消えた |
 
@@ -153,8 +161,9 @@ python3 catch_up.py summary DIR [--url <Artifact の URL>]
 ## ページの機能（`template.html`）
 
 - 列: 会話（ボタンで展開）／日時 (UTC)（見出しで昇順・降順）／issue（issue の無い行は「issue なし」と
-  `title`）／PR・ブランチ（`#xx 状態 (ブランチ)` を 1 行ずつ縦に並べる。push されていないブランチは
-  「ローカルのみ」、issue に触れた main のコミットは件数）／状況／
+  `title`）／PR・ブランチ（`links` を時系列に 1 行ずつ。`ブランチ #PR`、PR の無いブランチは
+  ブランチ名だけ、main への直接のコミットは hash。マージ済みは取り消し線、push されていないものは
+  赤字で `(unpushed)`。クローズした PR は薄く表示）／状況（`flags` は表示しない）／
   対応が必要なこと（要対応の行は左端に印）／往復・最大コンテキスト・入力合計・出力合計（チェックで表示）
 - 状況での絞り込み（すべて／対応が必要／Progress／Open／NoIssue／Close）
 - 列幅はドラッグで変更、ダブルクリックで初期幅に戻す

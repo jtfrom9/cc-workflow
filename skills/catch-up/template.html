@@ -60,19 +60,20 @@ tbody tr.row:hover td { background: color-mix(in srgb, var(--accent-soft) 45%, t
 .dim { color: var(--muted); }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
-.local-only { font-family: var(--font-body); font-size: .68rem; color: var(--attn); }
 .links { display: grid; gap: 3px; }
-.link { line-height: 1.35; }
-.link .branch { font-family: var(--font-mono); font-size: .7rem; color: var(--muted); overflow-wrap: anywhere; }
-.link .pr-state { font-size: .68rem; color: var(--muted); }
+.link { line-height: 1.35; overflow-wrap: anywhere; }
+.link .branch { font-family: var(--font-mono); font-size: .7rem; color: var(--muted); }
+.link .sha { font-family: var(--font-mono); font-size: .78rem; }
+.link.merged .branch, .link.merged a, .link.merged .sha { text-decoration: line-through; }
+.link.closed { opacity: .55; }
+.link .unpushed, .link.unpushed .branch, .link.unpushed .sha { color: var(--attn); }
+.link .unpushed { font-size: .68rem; }
 .no-issue { font-size: .72rem; color: var(--muted); border: 1px dashed var(--line); border-radius: 4px; padding: 0 5px; margin-right: 4px; }
 .pill { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: .78rem; font-weight: 500; white-space: nowrap; }
 .pill.progress { color: var(--open); background: var(--open-soft); }
 .pill.open { color: var(--nopr); background: var(--nopr-soft); }
 .pill.noissue { color: var(--merged); background: var(--merged-soft); }
 .pill.closed { color: var(--closed); background: var(--closed-soft); }
-.flags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-.flag { font-family: var(--font-mono); font-size: .7rem; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
 .action { font-weight: 500; }
 .note { color: var(--muted); font-size: .85rem; margin-top: 2px; }
 .conv-btn { font: inherit; font-size: .8rem; border: 1px solid var(--line); background: var(--surface); color: var(--fg); border-radius: 6px; padding: 2px 8px; cursor: pointer; white-space: nowrap; }
@@ -156,7 +157,7 @@ const DATA = /*__CATCHUP_DATA__*/null;
     { key: "time", label: "日時 (UTC)", width: 150, sort: true },
     { key: "issue", label: "issue", width: 280 },
     { key: "pr", label: "PR・ブランチ", width: 210 },
-    { key: "status", label: "状況", width: 150 },
+    { key: "status", label: "状況", width: 110 },
     { key: "action", label: "対応が必要なこと", width: 340 },
     { key: "turns", label: "往復", width: 70, stat: true },
     { key: "ctx", label: "最大コンテキスト", width: 120, stat: true },
@@ -310,24 +311,24 @@ const DATA = /*__CATCHUP_DATA__*/null;
           ? `<td><a href="${esc(r.issue.url)}" target="_blank" rel="noopener" class="mono">#${r.issue.number}</a> ${esc(r.issue.title)}</td>`
           : `<td><span class="no-issue">issue なし</span>${esc(r.title)}</td>`;
       case "pr": {
-        // One line per PR / branch: "#xx (branch)", with the branch kept small.
+        // Timeline, one line each: "branch #PR", a branch alone, or the hash
+        // of a direct trunk commit. Merged lines are struck through.
         const lines = (r.links || []).map(x => {
-          const pr = x.pr ? `<a href="${esc(x.url)}" target="_blank" rel="noopener" class="mono">#${x.pr}</a> <span class="pr-state">${esc(PR_STATE[x.state] || x.state || "")}</span> ` : "";
-          const br = x.branch ? `<span class="branch">(${esc(x.branch)})</span>` : "";
-          const lo = x.local_only ? ` <span class="local-only">ローカルのみ</span>` : "";
-          return `<div class="link">${pr}${br}${lo}</div>`;
+          const cls = ["link", x.merged ? "merged" : "", x.unpushed ? "unpushed" : "",
+                       x.kind === "pr" && x.state === "CLOSED" ? "closed" : ""].filter(Boolean).join(" ");
+          const tip = [x.date ? utc(x.date, true) + " UTC" : "", x.subject || "",
+                       x.kind === "pr" ? PR_STATE[x.state] || "" : ""].filter(Boolean).join(" ・ ");
+          const body = x.kind === "commit"
+            ? `<span class="sha">${esc(x.sha)}</span>`
+            : (x.branch ? `<span class="branch">${esc(x.branch)}</span>` : "")
+              + (x.pr ? ` <a href="${esc(x.url)}" target="_blank" rel="noopener" class="mono">#${x.pr}</a>` : "");
+          const un = x.unpushed ? ` <span class="unpushed">(unpushed)</span>` : "";
+          return `<div class="${cls}" title="${esc(tip)}">${body}${un}</div>`;
         });
-        const cs = r.commits || [];
-        if (cs.length) {
-          const tip = cs.map(c => c.sha + " " + c.subject).join("\n");
-          lines.push(`<div class="link" title="${esc(tip)}"><span class="branch">main へのコミット ${cs.length} 件</span></div>`);
-        }
         return `<td>${lines.length ? `<div class="links">${lines.join("")}</div>` : `<span class="dim">–</span>`}</td>`;
       }
-      case "status": {
-        const flags = (r.flags || []).map(f => `<span class="flag">${esc(f)}</span>`).join("");
-        return `<td><span class="pill ${esc(r.status)}">${esc(STATUS[r.status] || r.status)}</span>${flags ? `<div class="flags">${flags}</div>` : ""}</td>`;
-      }
+      case "status":
+        return `<td><span class="pill ${esc(r.status)}">${esc(STATUS[r.status] || r.status)}</span></td>`;
       case "action":
         return `<td>${r.action ? `<div class="action">${esc(r.action)}</div>` : ""}${r.note ? `<div class="note">${esc(r.note)}</div>` : ""}</td>`;
       case "turns": return `<td class="mono num">${st.turns || "–"}</td>`;

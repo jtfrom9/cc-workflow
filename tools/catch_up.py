@@ -25,7 +25,7 @@ import json
 import re
 import subprocess
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -40,7 +40,14 @@ TRUNK_BRANCHES = {"main", "master", "develop", "HEAD", ""}
 
 ISSUE_FIELDS = "number,title,state,stateReason,createdAt,closedAt,updatedAt,url"
 PR_FIELDS = ("number,title,state,headRefName,createdAt,mergedAt,closedAt,updatedAt,"
-             "url,isDraft,mergeable,closingIssuesReferences")
+             "url,isDraft,mergeable,closingIssuesReferences,mergeCommit")
+# Commits of recently merged PRs, to spot rebase merges. ``gh pr list --json
+# commits`` also pulls authors and exceeds GraphQL's node limit, so ask for
+# just what is needed.
+PR_COMMITS_QUERY = (
+    "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){"
+    "pullRequests(states:MERGED,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){"
+    "nodes{number commits(first:100){nodes{commit{messageHeadline authoredDate}}}}}}}")
 
 
 # ----------------------------------------------------------------------
@@ -220,14 +227,94 @@ def _issue_view(i: dict) -> dict:
                                   "createdAt", "closedAt")}
 
 
+def _link(kind, **kw) -> dict:
+    """One entry of a row's PR / branch / commit timeline."""
+    item = {"kind": kind, "pr": None, "url": None, "state": None, "branch": None,
+            "sha": None, "subject": None, "date": None, "merged": False, "unpushed": False}
+    item.update(kw)
+    return item
+
+
 def _pr_link(p: dict) -> dict:
-    return {"pr": p["number"], "url": p.get("url"), "state": p.get("state"),
-            "branch": p.get("headRefName"), "local_only": False}
+    return _link("pr", pr=p["number"], url=p.get("url"), state=p.get("state"),
+                 branch=p.get("headRefName"), date=p.get("createdAt"),
+                 merged=p.get("state") == "MERGED")
 
 
-def _branch_link(branch: str, remote_names: set) -> dict:
-    return {"pr": None, "url": None, "state": None, "branch": branch,
-            "local_only": branch not in remote_names}
+def _branch_link(branch: str, remote_names: set, merged: bool, date=None) -> dict:
+    # A branch merged into trunk is done even if it was never pushed.
+    return _link("branch", branch=branch, date=date, merged=merged,
+                 unpushed=not merged and branch not in remote_names)
+
+
+def _commit_link(c: dict) -> dict:
+    return _link("commit", sha=c.get("sha"), subject=c.get("subject"), date=c.get("date"),
+                 unpushed=bool(c.get("unpushed")))
+
+
+def _by_date(links: list[dict]) -> list[dict]:
+    # Entries without a date go last; ties keep their insertion order.
+    return sorted(links, key=lambda x: (_parse_ts(x.get("date")) is None,
+                                        _parse_ts(x.get("date")) or datetime.min))
+
+
+# ----------------------------------------------------------------------
+# Trunk history
+# ----------------------------------------------------------------------
+
+LOG_FORMAT = "%H%x1f%cI%x1f%aI%x1f%s%x1f%b%x1e"
+_MERGE_BRANCH_RE = re.compile(r"^Merge branch '([^']+)'")
+
+
+def parse_log(text: str) -> list[dict]:
+    """Records of ``git log --format=LOG_FORMAT`` output."""
+    out = []
+    for rec in (text or "").split("\x1e"):
+        parts = rec.strip("\n").split("\x1f")
+        if len(parts) == 5:
+            out.append({"sha": parts[0], "date": parts[1], "author_date": parts[2],
+                        "subject": parts[3], "body": parts[4].strip()})
+    return out
+
+
+def _utc_key(ts):
+    dt = _parse_ts(ts)
+    return dt.astimezone(timezone.utc).isoformat() if dt else None
+
+
+def _pr_merge_oids(prs) -> set[str]:
+    return {(p.get("mergeCommit") or {}).get("oid") for p in prs} - {None}
+
+
+def direct_commits(records, prs, unpushed) -> list[dict]:
+    """Trunk commits made directly, not through a PR.
+
+    ``records`` are first-parent, non-merge trunk commits. Commits a PR
+    produced are dropped: its merge / squash commit (``mergeCommit``) and
+    rebased copies of its commits (same subject and author date).
+    """
+    merge_oids = _pr_merge_oids(prs)
+    rebased = {(c.get("messageHeadline"), _utc_key(c.get("authoredDate")))
+               for p in prs for c in p.get("commits") or []}
+    out = []
+    for r in records:
+        if r["sha"] in merge_oids or (r["subject"], _utc_key(r["author_date"])) in rebased:
+            continue
+        out.append({"sha": r["sha"][:7], "date": r["date"], "subject": r["subject"],
+                    "refs": sorted(extract_refs(r["subject"] + "\n" + r["body"])),
+                    "unpushed": r["sha"] in unpushed})
+    return out
+
+
+def merged_branch_names(records, prs) -> dict[str, str]:
+    """Branch -> merge date for trunk merge commits that no PR made."""
+    merge_oids = _pr_merge_oids(prs)
+    out: dict[str, str] = {}
+    for r in records:
+        m = _MERGE_BRANCH_RE.match(r["subject"])
+        if m and r["sha"] not in merge_oids:
+            out.setdefault(m.group(1), r["date"])
+    return out
 
 
 def _in_window(ts, start, end) -> bool:
@@ -245,22 +332,26 @@ def _pr_flags(plist: list[dict]) -> list[str]:
     return flags
 
 
-def _row(rid, kind, issue, title, links, status, start, end, flags, commits=(),
-         age=None) -> dict:
+def _row(rid, kind, issue, title, links, status, start, end, flags, age=None) -> dict:
     return {"id": rid, "kind": kind, "issue": issue, "title": title, "links": links,
-            "commits": list(commits), "status": status, "start": start, "end": end,
-            "age_days": age, "flags": flags, "action": "", "note": ""}
+            "status": status, "start": start, "end": end, "age_days": age,
+            "flags": flags, "action": "", "note": ""}
 
 
 def build_rows(issues, prs, local_branches, remote_branches, active, start, end,
-               now, stale_days, commits=()) -> list[dict]:
-    """One row per issue (with all its PRs and branches) plus one per unlinked PR.
+               now, stale_days, commits=(), merged=frozenset(), branch_dates=None,
+               history=None) -> list[dict]:
+    """One row per issue (with all its PRs, branches and commits) plus one per unlinked PR.
 
-    An open issue is ``progress`` once anything shows work on it (a PR in any
-    state, a branch carrying its number, or a trunk commit mentioning it) and
-    ``open`` otherwise. A row is kept when it is still open, was updated
-    inside the window, or one of its numbers appears in ``active``.
+    ``links`` is the row's timeline: PRs, branches without a PR (existing
+    ones, plus deleted ones known from ``history``: branch -> merge date of
+    a non-PR merge) and direct trunk ``commits``. An open issue is
+    ``progress`` once that timeline is non-empty and ``open`` otherwise.
+    A row is kept when it is still open, was updated inside the window, or
+    one of its numbers appears in ``active``.
     """
+    branch_dates = branch_dates or {}
+    history = history or {}
     links = link_prs(issues, prs)
     by_issue: dict[int, list[dict]] = {}
     unlinked = []
@@ -292,18 +383,22 @@ def build_rows(issues, prs, local_branches, remote_branches, active, start, end,
         if not keep(open_, updated, {n} | {x["number"] for x in plist}):
             continue
         row_links = [_pr_link(p) for p in plist]
-        row_links += [_branch_link(b, remote_names) for b in all_branches
-                      if branch_number(b) == n and b not in pr_heads]
-        row_commits = [{k: c.get(k) for k in ("sha", "date", "subject")}
-                       for c in commits if n in (c.get("refs") or [])]
+        row_links += [_branch_link(b, remote_names, b in merged or b in history,
+                                   branch_dates.get(b) or history.get(b))
+                      for b in all_branches if branch_number(b) == n and b not in pr_heads]
+        row_links += [_branch_link(b, remote_names, True, d) for b, d in history.items()
+                      if branch_number(b) == n and b not in pr_heads
+                      and b not in all_branches]
+        row_links += [_commit_link(c) for c in commits if n in (c.get("refs") or [])]
+        row_links = _by_date(row_links)
         flags = []
         if open_:
-            status = "progress" if (row_links or row_commits) else "open"
+            status = "progress" if row_links else "open"
             if any(p["state"] == "MERGED" for p in plist) and \
                     not any(p["state"] == "OPEN" for p in plist):
                 flags.append("merged-but-issue-open")
             flags += _pr_flags(plist)
-            if any(x["local_only"] for x in row_links):
+            if any(x["kind"] == "branch" and x["unpushed"] for x in row_links):
                 flags.append("branch-local-only")
         else:
             status = "closed"
@@ -312,7 +407,7 @@ def build_rows(issues, prs, local_branches, remote_branches, active, start, end,
             flags.append("long-open")
         rows.append(_row(f"i{n}", "issue", _issue_view(iss), iss.get("title") or "",
                          row_links, status, iss.get("createdAt"), iss.get("closedAt"),
-                         flags, row_commits, age))
+                         flags, age))
 
     for p in unlinked:
         open_ = p["state"] == "OPEN"
@@ -380,7 +475,8 @@ def _first_line(text: str) -> str:
     return line if len(line) <= TITLE_LIMIT else line[: TITLE_LIMIT - 1] + "…"
 
 
-def issueless_rows(rows, turns, assigned, local_branches, remote_branches, merged):
+def issueless_rows(rows, turns, assigned, local_branches, remote_branches, merged,
+                   branch_dates=None):
     """Rows for work without an issue: feature branches and trunk conversations.
 
     A non-trunk branch that no row covers becomes a ``b:<branch>`` row with
@@ -416,7 +512,11 @@ def issueless_rows(rows, turns, assigned, local_branches, remote_branches, merge
             if b not in remote_names:
                 flags.append("branch-local-only")
         rid = f"b:{b}"
-        new_rows.append(_row(rid, "branch", None, b, [_branch_link(b, remote_names)],
+        date = (branch_dates or {}).get(b) or ts[0].get("ts")
+        link = _branch_link(b, remote_names, b in merged, date)
+        if b not in existing:
+            link["unpushed"] = False
+        new_rows.append(_row(rid, "branch", None, b, [link],
                              status, ts[0].get("ts"), ts[-1].get("ts"), flags))
         new_assigned[rid] = [_turn_item(t, ["branch"]) for t in ts]
 
@@ -597,6 +697,25 @@ def session_dirs(root: Path, worktrees: list[str], projects_root: Path) -> list[
     return [projects_root / n for n in sorted(names) if (projects_root / n).is_dir()]
 
 
+def attach_pr_commits(prs: list[dict], repo: str | None, runner) -> None:
+    """Fill ``commits`` of recently merged PRs; leave them empty on failure."""
+    try:
+        if not repo:
+            view = json.loads(runner(["gh", "repo", "view", "--json", "nameWithOwner"]))
+            repo = view["nameWithOwner"]
+        owner, name = repo.split("/", 1)
+        data = json.loads(runner(["gh", "api", "graphql", "-f", f"query={PR_COMMITS_QUERY}",
+                                  "-F", f"owner={owner}", "-F", f"name={name}"]))
+        nodes = data["data"]["repository"]["pullRequests"]["nodes"]
+    except (RuntimeError, KeyError, TypeError, ValueError):
+        return
+    by_number = {p["number"]: p for p in prs}
+    for node in nodes:
+        p = by_number.get(node.get("number"))
+        if p is not None:
+            p["commits"] = [c["commit"] for c in node["commits"]["nodes"]]
+
+
 def collect(root: Path, out_dir: Path, start, end, now, runner=run_cmd,
             projects_root: Path | None = None, exclude_session: str | None = None,
             repo: str | None = None, days: int | None = None, stale_days: int = 7,
@@ -606,6 +725,7 @@ def collect(root: Path, out_dir: Path, start, end, now, runner=run_cmd,
                                 "--json", ISSUE_FIELDS] + repo_args))
     prs = json.loads(runner(["gh", "pr", "list", "--state", "all", "--limit", "500",
                              "--json", PR_FIELDS] + repo_args))
+    attach_pr_commits(prs, repo, runner)
 
     def git(*args):
         try:
@@ -614,10 +734,15 @@ def collect(root: Path, out_dir: Path, start, end, now, runner=run_cmd,
             return ""
 
     worktrees = _worktree_paths(git("worktree", "list", "--porcelain"))
-    refs = git("for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes").split()
-    local = [r[len("refs/heads/"):] for r in refs if r.startswith("refs/heads/")]
-    remote = [r[len("refs/remotes/"):] for r in refs
-              if r.startswith("refs/remotes/") and not r.endswith("/HEAD")]
+    local, remote, tip_dates = [], [], {}
+    for line in git("for-each-ref", "--format=%(refname)%09%(committerdate:iso-strict)",
+                    "refs/heads", "refs/remotes").splitlines():
+        ref, _, when = line.strip().partition("\t")
+        if ref.startswith("refs/heads/"):
+            local.append(ref[len("refs/heads/"):])
+            tip_dates[local[-1]] = when or None
+        elif ref.startswith("refs/remotes/") and not ref.endswith("/HEAD"):
+            remote.append(ref[len("refs/remotes/"):])
     merged = set()
     for r in git("for-each-ref", "--merged", "HEAD", "--format=%(refname)",
                  "refs/heads", "refs/remotes").split():
@@ -625,14 +750,23 @@ def collect(root: Path, out_dir: Path, start, end, now, runner=run_cmd,
             if r.startswith(prefix):
                 name = r[len(prefix):]
                 merged.add(name.split("/", 1)[1] if prefix == "refs/remotes/" else name)
-    # Trunk commits; refs come from the whole message ("Fixes #N" in the body).
-    commits = []
-    log = git("log", "HEAD", "-n", "1000", "--format=%h%x1f%cI%x1f%s%x1f%b%x1e")
-    for rec in log.split("\x1e"):
-        parts = rec.strip("\n").split("\x1f")
-        if len(parts) == 4:
-            commits.append({"sha": parts[0], "date": parts[1], "subject": parts[2],
-                            "refs": sorted(extract_refs(parts[2] + "\n" + parts[3]))})
+
+    # Trunk history: direct commits (first parent, no merges) and non-PR merges.
+    unpushed = set(git("log", "--format=%H", "@{u}..HEAD").split())
+    commits = direct_commits(
+        parse_log(git("log", "--first-parent", "--no-merges", "-n", "1000",
+                      f"--format={LOG_FORMAT}", "HEAD")), prs, unpushed)
+    history = merged_branch_names(
+        parse_log(git("log", "--first-parent", "--merges", "-n", "1000",
+                      f"--format={LOG_FORMAT}", "HEAD")), prs)
+
+    # A branch's date is its first commit not on trunk, else its tip.
+    branch_dates = {}
+    for b in local:
+        if b in TRUNK_BRANCHES:
+            continue
+        first = git("log", "--reverse", "--format=%cI", f"HEAD..{b}").split()
+        branch_dates[b] = first[0] if first else tip_dates.get(b)
 
     projects_root = projects_root or Path.home() / ".claude" / "projects"
     turns = []
@@ -652,9 +786,11 @@ def collect(root: Path, out_dir: Path, start, end, now, runner=run_cmd,
             active.add(n)
 
     rows = build_rows(issues, prs, local, remote, active, start, end, now, stale_days,
-                      commits=commits)
+                      commits=commits, merged=merged, branch_dates=branch_dates,
+                      history=history)
     assigned = assign_turns(rows, turns)
-    extra, extra_assigned = issueless_rows(rows, turns, assigned, local, remote, merged)
+    extra, extra_assigned = issueless_rows(rows, turns, assigned, local, remote, merged,
+                                           branch_dates)
     rows += extra
     assigned.update(extra_assigned)
     attach_stats(rows, assigned)
