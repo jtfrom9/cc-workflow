@@ -48,7 +48,7 @@ python3 catch_up.py collect [--days N | --since YYYY-MM-DD [--until …]] [--rep
   - `talk`（`t-<session>-<k>`）: issue のない会話。どの行にも当たらない往復を、セッションの中で
     連続する区間ごとにまとめたもの。`title` は区間の最初のプロンプトの 1 行目
 - 各行に `status`・`title`・時刻・`links`・自動の印 `flags`・空の `action` / `note`・
-  会話の集計 `stats` が入る。
+  会話の集計 `stats`（往復数・最大コンテキスト・入力・出力・最初と最後の往復の時刻 `first` / `last`）が入る。
 - `links` はその行の作業を時系列に並べたもの。各要素の `kind` は次のどれか。`merged` はマージ済み、
   `unpushed` は push されていないもの。
   - `pr`: PR（`pr`・`state`・head の `branch`。日時は PR の作成日時）
@@ -160,7 +160,7 @@ python3 catch_up.py summary DIR [--url <Artifact の URL>]
 
 ## ページの機能（`template.html`）
 
-- 列: 会話（ボタンで展開）／日時 (JST)（見出しで昇順・降順）／issue（issue の無い行は「issue なし」と
+- 列: 会話（ボタンで展開）／最初の会話・最後の会話（JST。見出しのクリックでその列で並び替え、もう一度で昇順・降順。会話の無い行は常に末尾）／issue（issue の無い行は「issue なし」と
   `title`）／PR・ブランチ（`links` を時系列に 1 行ずつ。`ブランチ #PR`、PR の無いブランチは
   ブランチ名だけ、main への直接のコミットは hash。マージ済みは取り消し線、push されていないものは
   赤字で `(unpushed)`。クローズした PR は薄く表示）／状況（`flags` は表示しない）／

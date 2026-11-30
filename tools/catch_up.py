@@ -552,7 +552,9 @@ def _stats(ts: list[dict]) -> dict:
     return {"turns": len(ts),
             "max_ctx": max((t["ctx"] for t in ts), default=0),
             "input": sum(t.get("input", 0) for t in ts),
-            "output": sum(t["output"] for t in ts)}
+            "output": sum(t["output"] for t in ts),
+            "first": min((t["ts"] for t in ts if t.get("ts")), default=None),
+            "last": max((t["ts"] for t in ts if t.get("ts")), default=None)}
 
 
 def attach_stats(rows: list[dict], assigned: dict[str, list[dict]]) -> None:

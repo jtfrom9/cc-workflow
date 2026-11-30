@@ -530,8 +530,16 @@ class AssignTurnsTests(unittest.TestCase):
 
         cu.attach_stats(rows, got)
         r = by_id(rows)["i22"]
-        self.assertEqual(r["stats"], {"turns": 2, "max_ctx": 300, "input": 4000, "output": 12})
+        self.assertEqual(r["stats"], {"turns": 2, "max_ctx": 300, "input": 4000, "output": 12,
+                                      "first": "2026-11-28T00:00:00Z",
+                                      "last": "2026-11-28T01:00:00Z"})
         self.assertEqual(by_id(rows)["i30"]["stats"]["turns"], 1)
+
+    def test_row_without_turns_has_no_conversation_times(self):
+        rows = cu.build_rows([issue(22)], [], [], [], set(), START, END, NOW, 7)
+        cu.attach_stats(rows, {})
+        stats = rows[0]["stats"]
+        self.assertEqual((stats["turns"], stats["first"], stats["last"]), (0, None, None))
 
     def test_turns_on_unpushed_branch(self):
         rows = cu.build_rows([issue(20)],

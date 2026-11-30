@@ -154,7 +154,8 @@ const DATA = /*__CATCHUP_DATA__*/null;
   const COLS = [
     { key: "hide", label: "非表示", width: 64 },
     { key: "conv", label: "会話", width: 70 },
-    { key: "time", label: "日時 (JST)", width: 150, sort: true },
+    { key: "first", label: "最初の会話 (JST)", width: 130, sort: true },
+    { key: "last", label: "最後の会話 (JST)", width: 130, sort: true },
     { key: "issue", label: "issue", width: 280 },
     { key: "pr", label: "PR・ブランチ", width: 210 },
     { key: "status", label: "状況", width: 110 },
@@ -171,6 +172,7 @@ const DATA = /*__CATCHUP_DATA__*/null;
   const saved = load();
   const state = {
     filter: FILTERS.some(([k]) => k === saved.filter) ? saved.filter : "all",
+    sortKey: saved.sortKey === "first" ? "first" : "last",
     asc: saved.asc !== undefined ? saved.asc : false,
     stats: !!saved.stats,
     widths: saved.widths || {},
@@ -180,7 +182,7 @@ const DATA = /*__CATCHUP_DATA__*/null;
   };
   function save() {
     try {
-      localStorage.setItem(KEY, JSON.stringify({ filter: state.filter, asc: state.asc,
+      localStorage.setItem(KEY, JSON.stringify({ filter: state.filter, sortKey: state.sortKey, asc: state.asc,
         stats: state.stats, widths: state.widths, hiddenRows: Array.from(state.hidden),
         showHidden: state.showHidden }));
     } catch (e) { /* storage unavailable: settings just won't persist */ }
@@ -262,12 +264,16 @@ const DATA = /*__CATCHUP_DATA__*/null;
     fitTable();
     document.getElementById("head").innerHTML = cols.map(c => {
       const label = c.sort
-        ? `<button type="button" class="sort" id="sort-btn" title="並び順を切り替え">${c.label} ${state.asc ? "▲" : "▼"}</button>`
+        ? `<button type="button" class="sort" data-sort="${c.key}" title="この列で並び替え">${c.label}${state.sortKey === c.key ? (state.asc ? " ▲" : " ▼") : ""}</button>`
         : esc(c.label);
       return `<th scope="col" data-k="${c.key}">${label}<span class="grip" data-k="${c.key}" title="ドラッグで幅を変更・ダブルクリックで戻す"></span></th>`;
     }).join("");
-    const sb = document.getElementById("sort-btn");
-    if (sb) sb.addEventListener("click", () => { state.asc = !state.asc; save(); drawHead(); drawBody(); });
+    document.querySelectorAll("#head button[data-sort]").forEach(b => b.addEventListener("click", () => {
+      // Same column flips the order; another column starts with the newest first.
+      if (state.sortKey === b.dataset.sort) state.asc = !state.asc;
+      else { state.sortKey = b.dataset.sort; state.asc = false; }
+      save(); drawHead(); drawBody();
+    }));
   }
   // The table is exactly as wide as its columns: if it were stretched to the
   // container, the slack would be spread over all columns and a resized edge
@@ -316,8 +322,9 @@ const DATA = /*__CATCHUP_DATA__*/null;
         const has = TURN_COUNT(r) > 0;
         return `<td><button type="button" class="conv-btn" data-row="${esc(r.id)}" aria-expanded="${state.open.has(r.id)}" ${has ? "" : "disabled"}>会話${has ? " " + TURN_COUNT(r) : ""}</button></td>`;
       }
-      case "time":
-        return `<td class="mono">${esc(jst(r.start))}${r.end ? `<br><span class="dim">→ ${esc(jst(r.end))}</span>` : ""}</td>`;
+      case "first":
+      case "last":
+        return `<td class="mono">${esc(jst((r.stats || {})[c.key])) || '<span class="dim">–</span>'}</td>`;
       case "issue":
         return r.issue
           ? `<td><a href="${esc(r.issue.url)}" target="_blank" rel="noopener" class="mono">#${r.issue.number}</a> ${esc(r.issue.title)}</td>`
@@ -356,7 +363,9 @@ const DATA = /*__CATCHUP_DATA__*/null;
   function drawBody() {
     const cols = visibleCols();
     const list = rows.filter(r => matches(r) && (state.showHidden || !state.hidden.has(r.id))).sort((a, b) => {
-      const x = a.start || "", y = b.start || "";
+      // Rows without conversations always go last, whatever the order.
+      const x = (a.stats || {})[state.sortKey] || "", y = (b.stats || {})[state.sortKey] || "";
+      if (!x || !y) return x ? -1 : y ? 1 : 0;
       return state.asc ? x.localeCompare(y) : y.localeCompare(x);
     });
     const body = document.getElementById("body");
