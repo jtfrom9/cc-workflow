@@ -160,7 +160,7 @@ python3 catch_up.py summary DIR [--url <Artifact の URL>]
 
 ## ページの機能（`template.html`）
 
-- 列: 会話（ボタンで展開）／日時 (UTC)（見出しで昇順・降順）／issue（issue の無い行は「issue なし」と
+- 列: 会話（ボタンで展開）／日時 (JST)（見出しで昇順・降順）／issue（issue の無い行は「issue なし」と
   `title`）／PR・ブランチ（`links` を時系列に 1 行ずつ。`ブランチ #PR`、PR の無いブランチは
   ブランチ名だけ、main への直接のコミットは hash。マージ済みは取り消し線、push されていないものは
   赤字で `(unpushed)`。クローズした PR は薄く表示）／状況（`flags` は表示しない）／

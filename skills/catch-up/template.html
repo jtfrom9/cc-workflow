@@ -154,7 +154,7 @@ const DATA = /*__CATCHUP_DATA__*/null;
   const COLS = [
     { key: "hide", label: "非表示", width: 64 },
     { key: "conv", label: "会話", width: 70 },
-    { key: "time", label: "日時 (UTC)", width: 150, sort: true },
+    { key: "time", label: "日時 (JST)", width: 150, sort: true },
     { key: "issue", label: "issue", width: 280 },
     { key: "pr", label: "PR・ブランチ", width: 210 },
     { key: "status", label: "状況", width: 110 },
@@ -189,9 +189,10 @@ const DATA = /*__CATCHUP_DATA__*/null;
   const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
     c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const pad = n => String(n).padStart(2, "0");
-  function utc(ts, withYear) {
+  // Shift by +9h and read UTC fields so times show in JST regardless of the viewer's zone.
+  function jst(ts, withYear) {
     if (!ts) return "";
-    const d = new Date(ts);
+    const d = new Date(new Date(ts).getTime() + 9 * 3600e3);
     if (isNaN(d)) return "";
     const md = pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate());
     return (withYear ? d.getUTCFullYear() + "-" : "") + md + " " + pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
@@ -211,9 +212,9 @@ const DATA = /*__CATCHUP_DATA__*/null;
 
   // Header
   document.getElementById("title").textContent = document.title;
-  const span = meta.start ? utc(meta.start, true) + " – " + utc(meta.end, true) + " UTC" : "";
+  const span = meta.start ? jst(meta.start, true) + " – " + jst(meta.end, true) + " JST" : "";
   document.getElementById("sub").textContent = [meta.repo, span,
-    meta.generated_at ? "生成 " + utc(meta.generated_at, true) : ""].filter(Boolean).join(" ・ ");
+    meta.generated_at ? "生成 " + jst(meta.generated_at, true) : ""].filter(Boolean).join(" ・ ");
   const cnt = k => rows.filter(r => r.status === k).length;
   document.getElementById("counts").innerHTML = [
     ["対応が必要", rows.filter(attn).length], ["Progress", cnt("progress")],
@@ -305,7 +306,7 @@ const DATA = /*__CATCHUP_DATA__*/null;
         return `<td><button type="button" class="conv-btn" data-row="${esc(r.id)}" aria-expanded="${state.open.has(r.id)}" ${has ? "" : "disabled"}>会話${has ? " " + TURN_COUNT(r) : ""}</button></td>`;
       }
       case "time":
-        return `<td class="mono">${esc(utc(r.start))}${r.end ? `<br><span class="dim">→ ${esc(utc(r.end))}</span>` : ""}</td>`;
+        return `<td class="mono">${esc(jst(r.start))}${r.end ? `<br><span class="dim">→ ${esc(jst(r.end))}</span>` : ""}</td>`;
       case "issue":
         return r.issue
           ? `<td><a href="${esc(r.issue.url)}" target="_blank" rel="noopener" class="mono">#${r.issue.number}</a> ${esc(r.issue.title)}</td>`
@@ -316,7 +317,7 @@ const DATA = /*__CATCHUP_DATA__*/null;
         const lines = (r.links || []).map(x => {
           const cls = ["link", x.merged ? "merged" : "", x.unpushed ? "unpushed" : "",
                        x.kind === "pr" && x.state === "CLOSED" ? "closed" : ""].filter(Boolean).join(" ");
-          const tip = [x.date ? utc(x.date, true) + " UTC" : "", x.subject || "",
+          const tip = [x.date ? jst(x.date, true) + " JST" : "", x.subject || "",
                        x.kind === "pr" ? PR_STATE[x.state] || "" : ""].filter(Boolean).join(" ・ ");
           const body = x.kind === "commit"
             ? `<span class="sha">${esc(x.sha)}</span>`
@@ -381,14 +382,14 @@ const DATA = /*__CATCHUP_DATA__*/null;
       const outline = ts.length > 1 ? `
         <div class="outline-title">アウトライン（${ts.length} 往復）</div>
         <ol class="outline">${ts.map((t, i) => `
-          <li><button type="button" data-jump="${esc(tid(i))}"><span class="o-time">${i + 1}. ${esc(utc(t.ts))}</span><span class="o-text">${esc((t.prompt || "").split("\n")[0])}</span></button></li>`).join("")}
+          <li><button type="button" data-jump="${esc(tid(i))}"><span class="o-time">${i + 1}. ${esc(jst(t.ts))}</span><span class="o-text">${esc((t.prompt || "").split("\n")[0])}</span></button></li>`).join("")}
         </ol>` : "";
       inner = !ts.length ? `<div class="dim">この行に関係する会話はありません</div>`
         : outline + ts.map((t, i) => `
         <div class="turn" id="${esc(tid(i))}" data-row="${esc(r.id)}">
           <div class="turn-meta">
             <span class="turn-no">${i + 1} / ${ts.length}</span>
-            <span class="mono">${esc(utc(t.ts, true))}</span>
+            <span class="mono">${esc(jst(t.ts, true))}</span>
             <span class="mono">${esc((t.session || "").slice(0, 8))}</span>
             ${t.branch ? `<span class="mono">${esc(t.branch)}</span>` : ""}
             ${(t.basis || []).map(b => `<span class="basis">${esc(BASIS[b] || b)}</span>`).join("")}
