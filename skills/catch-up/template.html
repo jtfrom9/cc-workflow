@@ -101,6 +101,8 @@ tr.conv > td { background: var(--bg); padding: 12px 14px 16px; }
 .turn.flash { border-color: var(--accent); }
 tbody tr.row.is-hidden td { opacity: .5; }
 td.hide-cell { text-align: center; }
+tbody tr.group td { background: var(--accent-soft); font-size: .82rem; padding: 7px 10px; }
+tbody tr.group .g-title { font-weight: 600; }
 .row-hide { width: 16px; height: 16px; cursor: pointer; accent-color: var(--accent); }
 .jump { position: fixed; z-index: 6; right: calc(16px + env(safe-area-inset-right, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); display: flex; align-items: center; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: 0 4px 16px color-mix(in srgb, var(--fg) 14%, transparent); }
 .jump button { font: inherit; font-size: .82rem; border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
@@ -118,6 +120,7 @@ td.hide-cell { text-align: center; }
 
   <div class="toolbar">
     <div class="seg" id="filters" role="group" aria-label="状況で絞り込み"></div>
+    <label class="toggle" for="by-session"><input type="checkbox" id="by-session"> セッション別にまとめる</label>
     <label class="toggle" for="show-stats"><input type="checkbox" id="show-stats"> 往復・トークン</label>
     <label class="toggle" for="show-hidden" id="show-hidden-label"><input type="checkbox" id="show-hidden"> <span id="show-hidden-text">非表示にした行も表示</span></label>
   </div>
@@ -178,13 +181,14 @@ const DATA = /*__CATCHUP_DATA__*/null;
     widths: saved.widths || {},
     hidden: new Set(Array.isArray(saved.hiddenRows) ? saved.hiddenRows : []),
     showHidden: !!saved.showHidden,
+    bySession: !!saved.bySession,
     open: new Set(),
   };
   function save() {
     try {
       localStorage.setItem(KEY, JSON.stringify({ filter: state.filter, sortKey: state.sortKey, asc: state.asc,
         stats: state.stats, widths: state.widths, hiddenRows: Array.from(state.hidden),
-        showHidden: state.showHidden }));
+        showHidden: state.showHidden, bySession: state.bySession }));
     } catch (e) { /* storage unavailable: settings just won't persist */ }
   }
 
@@ -235,6 +239,13 @@ const DATA = /*__CATCHUP_DATA__*/null;
     const b = e.target.closest("button[data-f]");
     if (!b) return;
     state.filter = b.dataset.f; save(); drawFilters(); drawBody();
+  });
+
+  // Group rows by session. A row with turns in several sessions appears under each.
+  const sessionBox = document.getElementById("by-session");
+  sessionBox.checked = state.bySession;
+  sessionBox.addEventListener("change", () => {
+    state.bySession = sessionBox.checked; state.open.clear(); save(); drawBody(); updateJump();
   });
 
   // Stats toggle
@@ -313,18 +324,19 @@ const DATA = /*__CATCHUP_DATA__*/null;
   });
 
   // Body
-  function cell(c, r) {
-    const st = r.stats || {};
+  // it = { r: row, sid: session id or null, key: unique per table line, st: stats shown }
+  function cell(c, it) {
+    const r = it.r, st = it.st;
     switch (c.key) {
       case "hide":
         return `<td class="hide-cell"><input type="checkbox" class="row-hide" data-id="${esc(r.id)}" ${state.hidden.has(r.id) ? "checked" : ""} aria-label="${esc(row_name(r))} を非表示にする"></td>`;
       case "conv": {
-        const has = TURN_COUNT(r) > 0;
-        return `<td><button type="button" class="conv-btn" data-row="${esc(r.id)}" aria-expanded="${state.open.has(r.id)}" ${has ? "" : "disabled"}>会話${has ? " " + TURN_COUNT(r) : ""}</button></td>`;
+        const n = st.turns || 0;
+        return `<td><button type="button" class="conv-btn" data-row="${esc(it.key)}" aria-expanded="${state.open.has(it.key)}" ${n ? "" : "disabled"}>会話${n ? " " + n : ""}</button></td>`;
       }
       case "first":
       case "last":
-        return `<td class="mono">${esc(jst((r.stats || {})[c.key])) || '<span class="dim">–</span>'}</td>`;
+        return `<td class="mono">${esc(jst(st[c.key])) || '<span class="dim">–</span>'}</td>`;
       case "issue":
         return r.issue
           ? `<td><a href="${esc(r.issue.url)}" target="_blank" rel="noopener" class="mono">#${r.issue.number}</a> ${esc(r.issue.title)}</td>`
@@ -357,26 +369,54 @@ const DATA = /*__CATCHUP_DATA__*/null;
     }
     return "<td></td>";
   }
-  const TURN_COUNT = r => (r.stats && r.stats.turns) || 0;
   const row_name = r => r.issue ? "#" + r.issue.number : (r.title || r.id);
 
   function drawBody() {
     const cols = visibleCols();
-    const list = rows.filter(r => matches(r) && (state.showHidden || !state.hidden.has(r.id))).sort((a, b) => {
-      // Rows without conversations always go last, whatever the order.
-      const x = (a.stats || {})[state.sortKey] || "", y = (b.stats || {})[state.sortKey] || "";
-      if (!x || !y) return x ? -1 : y ? 1 : 0;
-      return state.asc ? x.localeCompare(y) : y.localeCompare(x);
-    });
+    const list = rows.filter(r => matches(r) && (state.showHidden || !state.hidden.has(r.id)));
     const body = document.getElementById("body");
     if (!list.length) {
       body.innerHTML = `<tr><td colspan="${cols.length}" class="empty">この条件に当てはまる行はありません</td></tr>`;
       return;
     }
-    body.innerHTML = list.map(r => {
-      const main = `<tr class="row${attn(r) ? " attn" : ""}${state.hidden.has(r.id) ? " is-hidden" : ""}" data-id="${esc(r.id)}">${cols.map(c => cell(c, r)).join("")}</tr>`;
-      return main + (state.open.has(r.id) ? convRow(r, cols.length) : "");
-    }).join("");
+    // Entries without a time always go last, whatever the order.
+    const cmp = (x, y) => (!x || !y) ? (x ? -1 : y ? 1 : 0)
+      : state.asc ? x.localeCompare(y) : y.localeCompare(x);
+    const byTime = (a, b) => cmp(a.st[state.sortKey] || "", b.st[state.sortKey] || "");
+    const line = it => {
+      const r = it.r;
+      const main = `<tr class="row${attn(r) ? " attn" : ""}${state.hidden.has(r.id) ? " is-hidden" : ""}" data-id="${esc(r.id)}" data-key="${esc(it.key)}">${cols.map(c => cell(c, it)).join("")}</tr>`;
+      return main + (state.open.has(it.key) ? convRow(it, cols.length) : "");
+    };
+    if (!state.bySession) {
+      body.innerHTML = list.map(r => ({ r, sid: null, key: r.id, st: r.stats || {} }))
+        .sort(byTime).map(line).join("");
+      return;
+    }
+    const groups = new Map(), none = [];
+    list.forEach(r => {
+      const ss = (r.stats && r.stats.sessions) || [];
+      if (!ss.length) none.push({ r, sid: null, key: r.id, st: r.stats || {} });
+      ss.forEach(s => {
+        if (!groups.has(s.id)) groups.set(s.id, []);
+        groups.get(s.id).push({ r, sid: s.id, key: s.id + "|" + r.id, st: s });
+      });
+    });
+    const sessions = meta.sessions || {};
+    const spanOf = sid => sessions[sid] || {
+      first: groups.get(sid).map(it => it.st.first).sort()[0],
+      last: groups.get(sid).map(it => it.st.last).sort().pop() };
+    const order = Array.from(groups.keys()).sort((a, b) =>
+      cmp(spanOf(a)[state.sortKey] || "", spanOf(b)[state.sortKey] || ""));
+    const header = (label, sub) =>
+      `<tr class="group"><td colspan="${cols.length}"><span class="g-title">${label}</span>${sub}</td></tr>`;
+    body.innerHTML = order.map(sid => {
+      const sp = spanOf(sid);
+      const sub = [` <span class="mono">${esc(jst(sp.first))} – ${esc(jst(sp.last))}</span>`,
+                   sp.turns ? `${sp.turns} 往復` : "", sp.title ? `「${esc(sp.title)}」` : "",
+                   `<span class="mono dim">${esc(sid.slice(0, 8))}</span>`].filter(Boolean).join(" ・ ");
+      return header("セッション", sub) + groups.get(sid).sort(byTime).map(line).join("");
+    }).join("") + (none.length ? header("会話の無い行", "") + none.map(line).join("") : "");
   }
 
   // Conversations
@@ -392,13 +432,14 @@ const DATA = /*__CATCHUP_DATA__*/null;
     });
   }
   const BASIS = { branch: "ブランチ一致", mention: "番号に言及", session: "issue なしの会話" };
-  function convRow(r, span) {
+  function convRow(it, span) {
+    const r = it.r;
     let inner;
     if (turnsError) inner = `<div class="dim">${esc(turnsError)}</div>`;
     else if (!turnsCache) inner = `<div class="dim">読み込み中…</div>`;
     else {
-      const ts = turnsCache[r.id] || [];
-      const tid = i => `turn-${r.id}-${i}`;
+      const ts = (turnsCache[r.id] || []).filter(t => it.sid == null || (t.session || "") === it.sid);
+      const tid = i => `turn-${it.key}-${i}`;
       const outline = ts.length > 1 ? `
         <div class="outline-title">アウトライン（${ts.length} 往復）</div>
         <ol class="outline">${ts.map((t, i) => `
@@ -406,7 +447,7 @@ const DATA = /*__CATCHUP_DATA__*/null;
         </ol>` : "";
       inner = !ts.length ? `<div class="dim">この行に関係する会話はありません</div>`
         : outline + ts.map((t, i) => `
-        <div class="turn" id="${esc(tid(i))}" data-row="${esc(r.id)}">
+        <div class="turn" id="${esc(tid(i))}" data-row="${esc(it.key)}">
           <div class="turn-meta">
             <span class="turn-no">${i + 1} / ${ts.length}</span>
             <span class="mono">${esc(jst(t.ts, true))}</span>
@@ -422,7 +463,7 @@ const DATA = /*__CATCHUP_DATA__*/null;
           ${t.answer ? `<div class="who">回答</div><div class="msg ai">${esc(t.answer)}</div>` : ""}
         </div>`).join("");
     }
-    return `<tr class="conv" data-for="${esc(r.id)}"><td colspan="${span}"><div class="turns">${inner}</div></td></tr>`;
+    return `<tr class="conv" data-for="${esc(it.key)}"><td colspan="${span}"><div class="turns">${inner}</div></td></tr>`;
   }
   document.getElementById("body").addEventListener("click", e => {
     const o = e.target.closest("[data-jump]");
@@ -486,7 +527,7 @@ const DATA = /*__CATCHUP_DATA__*/null;
   document.getElementById("jump-row").addEventListener("click", () => {
     const list = allTurns();
     const el = list[Math.max(currentIndex(list), 0)];
-    if (el) scrollToEl(document.querySelector(`tr.row[data-id="${el.dataset.row}"]`), false);
+    if (el) scrollToEl(document.querySelector(`tr.row[data-key="${CSS.escape(el.dataset.row)}"]`), false);
   });
   let ticking = false;
   window.addEventListener("scroll", () => {

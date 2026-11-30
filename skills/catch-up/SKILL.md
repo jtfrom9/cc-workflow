@@ -48,7 +48,9 @@ python3 catch_up.py collect [--days N | --since YYYY-MM-DD [--until …]] [--rep
   - `talk`（`t-<session>-<k>`）: issue のない会話。どの行にも当たらない往復を、セッションの中で
     連続する区間ごとにまとめたもの。`title` は区間の最初のプロンプトの 1 行目
 - 各行に `status`・`title`・時刻・`links`・自動の印 `flags`・空の `action` / `note`・
-  会話の集計 `stats`（往復数・最大コンテキスト・入力・出力・最初と最後の往復の時刻 `first` / `last`）が入る。
+  会話の集計 `stats`（往復数・最大コンテキスト・入力・出力・最初と最後の往復の時刻 `first` / `last`、
+  同じ集計のセッション別の内訳 `sessions`）が入る。`meta.sessions` はセッション id → 最初のプロンプトの
+  1 行目 `title` と往復数・最初と最後の時刻（`render --no-conversations` では `title` を落とす）。
 - `links` はその行の作業を時系列に並べたもの。各要素の `kind` は次のどれか。`merged` はマージ済み、
   `unpushed` は push されていないもの。
   - `pr`: PR（`pr`・`state`・head の `branch`。日時は PR の作成日時）
@@ -166,6 +168,9 @@ python3 catch_up.py summary DIR [--url <Artifact の URL>]
   赤字で `(unpushed)`。クローズした PR は薄く表示）／状況（`flags` は表示しない）／
   対応が必要なこと（要対応の行は左端に印）／往復・最大コンテキスト・入力合計・出力合計（チェックで表示）
 - 状況での絞り込み（すべて／対応が必要／Progress／Open／NoIssue／Close）
+- 「セッション別にまとめる」で、表をセッションごとの見出し（期間・往復数・最初のプロンプト）で区切る。
+  複数のセッションにまたがる行はそれぞれの下に出て、時刻・往復数・トークンと会話はそのセッションの分だけになる。
+  会話の無い行は末尾の「会話の無い行」にまとめる
 - 列幅はドラッグで変更、ダブルクリックで初期幅に戻す
 - 絞り込み・並び順・列幅・表示設定は localStorage に保存
 - 会話を開くと先頭にアウトライン（各往復の時刻とプロンプトの 1 行目、クリックで移動）を出し、

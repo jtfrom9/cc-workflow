@@ -532,7 +532,11 @@ class AssignTurnsTests(unittest.TestCase):
         r = by_id(rows)["i22"]
         self.assertEqual(r["stats"], {"turns": 2, "max_ctx": 300, "input": 4000, "output": 12,
                                       "first": "2026-11-28T00:00:00Z",
-                                      "last": "2026-11-28T01:00:00Z"})
+                                      "last": "2026-11-28T01:00:00Z",
+                                      "sessions": [{"id": "s1", "turns": 2, "max_ctx": 300,
+                                                    "input": 4000, "output": 12,
+                                                    "first": "2026-11-28T00:00:00Z",
+                                                    "last": "2026-11-28T01:00:00Z"}]})
         self.assertEqual(by_id(rows)["i30"]["stats"]["turns"], 1)
 
     def test_row_without_turns_has_no_conversation_times(self):
@@ -540,6 +544,28 @@ class AssignTurnsTests(unittest.TestCase):
         cu.attach_stats(rows, {})
         stats = rows[0]["stats"]
         self.assertEqual((stats["turns"], stats["first"], stats["last"]), (0, None, None))
+        self.assertEqual(stats["sessions"], [])
+
+    def test_stats_split_turns_by_session_in_time_order(self):
+        ts = [turn("2026-11-28T03:00:00Z", "c", session="s2"),
+              turn("2026-11-28T01:00:00Z", "a", session="s1"),
+              turn("2026-11-28T02:00:00Z", "b", session="s2"),
+              turn("2026-11-28T04:00:00Z", "d", session="s1")]
+        self.assertEqual(cu._stats(ts)["sessions"], [
+            {"id": "s1", "turns": 2, "max_ctx": 1, "input": 2, "output": 2,
+             "first": "2026-11-28T01:00:00Z", "last": "2026-11-28T04:00:00Z"},
+            {"id": "s2", "turns": 2, "max_ctx": 1, "input": 2, "output": 2,
+             "first": "2026-11-28T02:00:00Z", "last": "2026-11-28T03:00:00Z"}])
+
+    def test_session_summaries_cover_every_turn(self):
+        ts = [turn("2026-11-28T02:00:00Z", "later", session="s1"),
+              turn("2026-11-28T01:00:00Z", "fix #6\nplease", session="s1"),
+              turn("2026-11-29T01:00:00Z", "release", session="s2")]
+        self.assertEqual(cu.session_summaries(ts), {
+            "s1": {"title": "fix #6", "turns": 2, "first": "2026-11-28T01:00:00Z",
+                   "last": "2026-11-28T02:00:00Z"},
+            "s2": {"title": "release", "turns": 1, "first": "2026-11-29T01:00:00Z",
+                   "last": "2026-11-29T01:00:00Z"}})
 
     def test_turns_on_unpushed_branch(self):
         rows = cu.build_rows([issue(20)],
@@ -659,6 +685,16 @@ class RenderTests(unittest.TestCase):
         self.assertIsNone(data["turns"])
         self.assertIsNone(data["turnsUrl"])
 
+    def test_no_conversations_drops_session_titles(self):
+        rows, _ = sample_rows()
+        meta = {"sessions": {"s1": {"title": "secret prompt", "turns": 1,
+                                    "first": "a", "last": "b"}}}
+        data = self.payload(cu.render_html(self.TEMPLATE, rows, meta, {},
+                                           no_conversations=True))
+        self.assertEqual(data["meta"]["sessions"], {"s1": {"turns": 1, "first": "a",
+                                                           "last": "b"}})
+        self.assertEqual(meta["sessions"]["s1"]["title"], "secret prompt")
+
     def test_title_names_the_project(self):
         tpl = f"<title>{cu.TITLE_PLACEHOLDER}</title>" + self.TEMPLATE
         meta = {"project": "a<b", "start": "2026-11-23T11:40:00+09:00",
@@ -755,6 +791,7 @@ class CollectTests(unittest.TestCase):
                 [("branch", "feature/20-more", None, "2026-11-27T05:00:00Z", True),
                  ("commit", None, "abc1234", "2026-11-29T00:00:00Z", True)])
             self.assertEqual(rows["t-s5-1"]["title"], "tidy docs")
+            self.assertEqual(data["meta"]["sessions"]["s5"]["title"], "tidy docs")
             self.assertEqual(rows["t-s5-1"]["stats"]["turns"], 1)
             self.assertEqual([t["prompt"] for t in turns["t-s5-1"]], ["tidy docs"])
             gh_calls = [c for c in calls if c[0] == "gh"]

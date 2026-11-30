@@ -548,13 +548,37 @@ def issueless_rows(rows, turns, assigned, local_branches, remote_branches, merge
     return new_rows, new_assigned
 
 
-def _stats(ts: list[dict]) -> dict:
+def _by_session(ts: list[dict]) -> dict[str, list[dict]]:
+    """Group turns by session, each group in time order, groups by first turn."""
+    groups: dict[str, list[dict]] = {}
+    for t in sorted(ts, key=lambda x: x.get("ts") or ""):
+        groups.setdefault(t.get("session") or "", []).append(t)
+    return groups
+
+
+def _span(ts: list[dict]) -> dict:
+    return {"turns": len(ts), "first": ts[0].get("ts"), "last": ts[-1].get("ts")}
+
+
+def session_summaries(turns: list[dict]) -> dict[str, dict]:
+    """Per session over all collected turns: title (first prompt line) and span."""
+    return {sid: {"title": _first_line(ts[0].get("prompt")), **_span(ts)}
+            for sid, ts in _by_session(turns).items()}
+
+
+def _totals(ts: list[dict]) -> dict:
     return {"turns": len(ts),
             "max_ctx": max((t["ctx"] for t in ts), default=0),
             "input": sum(t.get("input", 0) for t in ts),
             "output": sum(t["output"] for t in ts),
             "first": min((t["ts"] for t in ts if t.get("ts")), default=None),
             "last": max((t["ts"] for t in ts if t.get("ts")), default=None)}
+
+
+def _stats(ts: list[dict]) -> dict:
+    """Row totals plus the same totals per session (``sessions``)."""
+    return {**_totals(ts),
+            "sessions": [{"id": sid, **_totals(g)} for sid, g in _by_session(ts).items()]}
 
 
 def attach_stats(rows: list[dict], assigned: dict[str, list[dict]]) -> None:
@@ -661,6 +685,10 @@ def summary_text(rows: list[dict], meta: dict, url: str | None = None) -> str:
 
 def render_html(template: str, rows, meta, turns, inline=False,
                 no_conversations=False) -> str:
+    if no_conversations and meta.get("sessions"):
+        # Session titles are prompt text; keep only their times.
+        meta = {**meta, "sessions": {sid: {k: v for k, v in s.items() if k != "title"}
+                                     for sid, s in meta["sessions"].items()}}
     data = {
         "meta": meta,
         "rows": rows,
@@ -800,7 +828,7 @@ def collect(root: Path, out_dir: Path, start, end, now, runner=run_cmd,
     meta = {"project": root.name, "root": str(root), "repo": repo,
             "start": start.isoformat(), "end": end.isoformat(), "days": days,
             "generated_at": now.isoformat(), "excluded_session": exclude_session,
-            "exclude_compact": exclude_compact}
+            "exclude_compact": exclude_compact, "sessions": session_summaries(turns)}
     out_dir.mkdir(parents=True, exist_ok=True)
     _write_json(out_dir / "rows.json", {"meta": meta, "rows": rows})
     _write_json(out_dir / "turns.json", assigned)
