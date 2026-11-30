@@ -175,6 +175,30 @@ class ParseSessionTests(unittest.TestCase):
         self.assertEqual(t0["ctx"], 1 + 200 + 20 + 30)
         self.assertEqual(t0["output"], 7 + 30)
 
+    def compacted(self):
+        summary = user("This session is being continued from a previous conversation. "
+                       "Worked on #274 and #275.", "2026-11-28T02:00:00Z",
+                       isCompactSummary=True, isVisibleInTranscriptOnly=True)
+        return [
+            user("fix #22", "2026-11-28T00:00:00Z"),
+            assistant([text("working")], "2026-11-28T00:00:01Z", "m1", usage(1, 900, 0, 10)),
+            summary,
+            assistant([text("continuing")], "2026-11-28T02:00:01Z", "m2", usage(1, 50, 0, 20)),
+        ]
+
+    def test_compact_summary_is_a_turn_by_default(self):
+        turns = cu.parse_session(self.compacted(), "s1")
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(turns[1]["refs"], [274, 275])
+
+    def test_compact_summary_can_be_excluded(self):
+        turns = cu.parse_session(self.compacted(), "s1", exclude_compact=True)
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0]["prompt"], "fix #22")
+        self.assertEqual(turns[0]["answer"], "working\n\ncontinuing")
+        self.assertEqual(turns[0]["refs"], [22])
+        self.assertEqual(turns[0]["output"], 30)
+
     def test_turn_without_usage(self):
         turns = cu.parse_session([user("hi", "2026-11-28T00:00:00Z")], "s1")
         self.assertEqual((turns[0]["ctx"], turns[0]["output"]), (0, 0))
@@ -413,6 +437,8 @@ class CollectTests(unittest.TestCase):
             write(main_dir, "old", [user("#20 long ago", "2026-10-01T00:00:00Z")])
             write(wt_dir, "s2", [user("go", "2026-11-28T03:00:00Z", branch="feature/22-x")])
             write(other, "s3", [user("#20 elsewhere", "2026-11-28T00:00:00Z")])
+            write(main_dir, "s4", [user("summary of #22 work", "2026-11-28T05:00:00Z",
+                                        isCompactSummary=True)])
 
             canned = {
                 "issue": [issue(20), issue(22)],
@@ -433,12 +459,14 @@ class CollectTests(unittest.TestCase):
 
             out = tmp / "out"
             cu.collect(root, out, START, END, NOW, runner=runner, projects_root=projects,
-                       exclude_session="current", repo="o/r", days=7)
+                       exclude_session="current", repo="o/r", days=7,
+                       exclude_compact=True)
 
             data = json.loads((out / "rows.json").read_text(encoding="utf-8"))
             turns = json.loads((out / "turns.json").read_text(encoding="utf-8"))
             self.assertEqual(data["meta"]["project"], "proj")
             self.assertEqual(data["meta"]["repo"], "o/r")
+            self.assertTrue(data["meta"]["exclude_compact"])
             rows = by_id(data["rows"])
             self.assertEqual(rows["i20"]["stats"]["turns"], 1)
             self.assertEqual([t["prompt"] for t in turns["i20"]], ["look at #20"])

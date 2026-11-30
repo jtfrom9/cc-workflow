@@ -28,6 +28,7 @@ issue 単位でまとめる。事実の収集と描画は決定的ヘルパ `too
 | 「この1週間」（既定） | `collect --days 7` |
 | 「11/20 から」「11/20〜11/25」 | `collect --since 2026-11-20 [--until 2026-11-25]` |
 | 「会話なしで」 | `render --no-conversations` |
+| 「compact の要約を除いて」 | `collect --exclude-compact-summaries` |
 | 別リポジトリを指定 | `collect --repo owner/name` |
 
 ## 手順
@@ -36,6 +37,7 @@ issue 単位でまとめる。事実の収集と描画は決定的ヘルパ `too
 
 ```sh
 python3 catch_up.py collect [--days N | --since YYYY-MM-DD [--until …]] [--repo owner/name]
+                            [--exclude-compact-summaries]
 ```
 
 - 標準出力に出力ディレクトリ `DIR`（`~/.cc-workflow/reports/<project>/<run-id>/`）が出る。
@@ -44,6 +46,9 @@ python3 catch_up.py collect [--days N | --since YYYY-MM-DD [--until …]] [--rep
   空の `action` / `note`、会話の集計 `stats` が入る。
 - `DIR/turns.json`: 行 id → その行に関係する往復（プロンプト・回答・ctx・出力・拾った基準）。
 - 実行中のこのセッションは自動で除外される（`--exclude-session <sid>` で明示も可）。
+- 既定では `/compact` 後の要約も 1 つの往復として扱う。要約は compact 前の話題の番号を多く含み、
+  期間外の issue の行にも「番号に言及」で載ることがある。`--exclude-compact-summaries` を付けると
+  要約を往復として扱わず、その後の回答は compact 前の最後のプロンプトの往復にまとまる。
 - `gh` の認証が無い・リポジトリでない等で失敗したら、エラーをそのまま伝えて終了する。
 
 `flags` の意味:

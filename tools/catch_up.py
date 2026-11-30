@@ -84,9 +84,15 @@ def _clip(text: str) -> str:
     return text if len(text) <= TEXT_LIMIT else text[: TEXT_LIMIT - 1] + "…"
 
 
-def prompt_text(obj: dict) -> str | None:
-    """Human prompt text of a transcript record, or ``None`` for noise."""
+def prompt_text(obj: dict, exclude_compact: bool = False) -> str | None:
+    """Human prompt text of a transcript record, or ``None`` for noise.
+
+    With ``exclude_compact``, the summary Claude Code writes after a
+    ``/compact`` (``isCompactSummary``) is treated as noise too.
+    """
     if obj.get("type") != "user" or obj.get("isMeta") or obj.get("isSidechain"):
+        return None
+    if exclude_compact and obj.get("isCompactSummary"):
         return None
     content = (obj.get("message") or {}).get("content")
     if isinstance(content, str):
@@ -120,8 +126,12 @@ def _ctx_total(usage: dict) -> int:
         "cache_creation_input_tokens", "output_tokens"))
 
 
-def parse_session(objs, session_id: str) -> list[dict]:
-    """Split a transcript into turns: one human prompt plus the replies after it."""
+def parse_session(objs, session_id: str, exclude_compact: bool = False) -> list[dict]:
+    """Split a transcript into turns: one human prompt plus the replies after it.
+
+    With ``exclude_compact``, replies after a compact summary stay in the turn
+    of the prompt that preceded the compaction.
+    """
     turns: list[dict] = []
     cur = None
     seen_ids: set = set()
@@ -134,7 +144,7 @@ def parse_session(objs, session_id: str) -> list[dict]:
         turns.append(cur)
 
     for obj in objs:
-        prompt = prompt_text(obj)
+        prompt = prompt_text(obj, exclude_compact)
         if prompt is not None:
             close()
             cur = {"session": session_id, "ts": obj.get("timestamp"),
@@ -445,7 +455,8 @@ def session_dirs(root: Path, worktrees: list[str], projects_root: Path) -> list[
 
 def collect(root: Path, out_dir: Path, start, end, now, runner=run_cmd,
             projects_root: Path | None = None, exclude_session: str | None = None,
-            repo: str | None = None, days: int | None = None, stale_days: int = 7) -> Path:
+            repo: str | None = None, days: int | None = None, stale_days: int = 7,
+            exclude_compact: bool = False) -> Path:
     repo_args = ["--repo", repo] if repo else []
     issues = json.loads(runner(["gh", "issue", "list", "--state", "all", "--limit", "500",
                                 "--json", ISSUE_FIELDS] + repo_args))
@@ -470,7 +481,7 @@ def collect(root: Path, out_dir: Path, start, end, now, runner=run_cmd,
         for jf in sorted(d.glob("*.jsonl")):
             if exclude_session and jf.stem == exclude_session:
                 continue
-            for t in parse_session(_iter_jsonl(jf), jf.stem):
+            for t in parse_session(_iter_jsonl(jf), jf.stem, exclude_compact):
                 if _in_window(t["ts"], start, end):
                     turns.append(t)
 
@@ -487,7 +498,8 @@ def collect(root: Path, out_dir: Path, start, end, now, runner=run_cmd,
 
     meta = {"project": root.name, "root": str(root), "repo": repo,
             "start": start.isoformat(), "end": end.isoformat(), "days": days,
-            "generated_at": now.isoformat(), "excluded_session": exclude_session}
+            "generated_at": now.isoformat(), "excluded_session": exclude_session,
+            "exclude_compact": exclude_compact}
     out_dir.mkdir(parents=True, exist_ok=True)
     _write_json(out_dir / "rows.json", {"meta": meta, "rows": rows})
     _write_json(out_dir / "turns.json", assigned)
@@ -531,7 +543,7 @@ def _cmd_collect(args) -> int:
         collect(root, out, start, end, now, projects_root=(
             Path(args.projects_dir) if args.projects_dir else None),
             exclude_session=exclude, repo=args.repo, days=days,
-            stale_days=args.stale_days)
+            stale_days=args.stale_days, exclude_compact=args.exclude_compact_summaries)
     except RuntimeError as e:
         print(f"catch_up: {e}", file=sys.stderr)
         return 1
@@ -594,6 +606,8 @@ def main(argv=None) -> int:
     c.add_argument("--out-dir")
     c.add_argument("--stale-days", type=int, default=7)
     c.add_argument("--projects-dir")
+    c.add_argument("--exclude-compact-summaries", action="store_true",
+                   help="Do not treat /compact summaries as prompts.")
     c.set_defaults(func=_cmd_collect)
 
     a = sub.add_parser("annotate")
