@@ -1,7 +1,7 @@
 {
   "name": "cc-workflow",
   "description": "CLAUDE.md injection, auto review/dev loops, daily reports, issue-centric catch-up, and a usage-aware status line for Claude Code.",
-  "version": "0.15.1",
+  "version": "0.16.0",
   "author": {
     "name": "jtfrom9 (Jun Tachikawa)"
   },
