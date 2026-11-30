@@ -20,6 +20,7 @@ Stages::
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import re
 import subprocess
@@ -33,6 +34,7 @@ from daily_report import _iter_jsonl, _parse_ts  # noqa: E402
 
 TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "skills" / "catch-up" / "template.html"
 PLACEHOLDER = "/*__CATCHUP_DATA__*/null"
+TITLE_PLACEHOLDER = "__CATCHUP_TITLE__"
 TEXT_LIMIT = 8000
 TRUNK_BRANCHES = {"main", "master", "develop", "HEAD", ""}
 
@@ -353,16 +355,38 @@ def row_label(row: dict) -> str:
     return f"#{(row['issue'] or row['pr'])['number']}"
 
 
+def _window(meta: dict):
+    """``(start, end)`` datetimes in the zone the window was recorded in."""
+    start = _parse_ts(meta.get("start"))
+    if start is None:
+        return None, None
+    start = _parse_ts(meta["start"], start.tzinfo)
+    return start, _parse_ts(meta.get("end"), start.tzinfo)
+
+
+def period_label(meta: dict) -> str:
+    """``M/D–M/D`` for the collected window, or ``""`` when unknown."""
+    start, end = _window(meta)
+    if start is None or end is None:
+        return ""
+    return f"{start.month}/{start.day}–{end.month}/{end.day}"
+
+
+def page_title(meta: dict) -> str:
+    project = (meta or {}).get("project")
+    parts = [f"{project} 作業状況" if project else "作業状況", period_label(meta or {})]
+    return " ".join(p for p in parts if p)
+
+
 def summary_text(rows: list[dict], meta: dict, url: str | None = None) -> str:
-    start = _parse_ts(meta["start"], _parse_ts(meta["start"]).tzinfo)
-    end = _parse_ts(meta["end"], start.tzinfo)
+    start, end = _window(meta)
     merged = sum(1 for r in rows if r["status"] == "merged"
                  and _in_window(r["pr"].get("mergedAt"), start, end))
     open_prs = sum(1 for r in rows if r["status"] == "open")
     no_pr = sum(1 for r in rows if r["status"] == "no-pr")
     days = meta.get("days")
     span = f"直近 {days} 日" if days else "期間"
-    lines = [f"{span}（{start.month}/{start.day}–{end.month}/{end.day}）: "
+    lines = [f"{span}（{period_label(meta)}）: "
              f"マージ {merged} 件・Open の PR {open_prs} 件・PR のない issue {no_pr} 件", ""]
     actions = [r for r in rows if r.get("action")]
     if actions:
@@ -389,7 +413,8 @@ def render_html(template: str, rows, meta, turns, inline=False,
         "turns": turns if (inline and not no_conversations) else None,
     }
     payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
-    return template.replace(PLACEHOLDER, payload)
+    title = html.escape(page_title(meta))
+    return template.replace(TITLE_PLACEHOLDER, title).replace(PLACEHOLDER, payload)
 
 
 # ----------------------------------------------------------------------

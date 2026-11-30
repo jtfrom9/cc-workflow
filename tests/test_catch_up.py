@@ -370,8 +370,19 @@ class RenderTests(unittest.TestCase):
         self.assertIsNone(data["turns"])
         self.assertIsNone(data["turnsUrl"])
 
-    def test_real_template_has_placeholder(self):
-        self.assertIn(cu.PLACEHOLDER, cu.TEMPLATE_PATH.read_text(encoding="utf-8"))
+    def test_title_names_the_project(self):
+        tpl = f"<title>{cu.TITLE_PLACEHOLDER}</title>" + self.TEMPLATE
+        meta = {"project": "a<b", "start": "2026-11-23T11:40:00+09:00",
+                "end": "2026-11-30T11:40:00+09:00"}
+        html = cu.render_html(tpl, [], meta, {})
+        self.assertTrue(html.startswith("<title>a&lt;b 作業状況 11/23–11/30</title>"))
+        html = cu.render_html(tpl, [], {}, {})
+        self.assertTrue(html.startswith("<title>作業状況</title>"))
+
+    def test_real_template_has_placeholders(self):
+        tpl = cu.TEMPLATE_PATH.read_text(encoding="utf-8")
+        self.assertIn(cu.PLACEHOLDER, tpl)
+        self.assertIn(f"<title>{cu.TITLE_PLACEHOLDER}</title>", tpl)
 
 
 # ----------------------------------------------------------------------
