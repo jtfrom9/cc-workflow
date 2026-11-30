@@ -250,6 +250,7 @@ def build_rows(issues, prs, local_branches, remote_branches, active, start, end,
         unlinked.extend(by_issue.pop(n))
 
     remote_names = {r.split("/", 1)[1] for r in remote_branches if "/" in r}
+    pr_heads = {x.get("headRefName") for x in prs}
     groups = [(i, sorted(by_issue.get(i["number"], []), key=_pr_rank, reverse=True))
               for i in issues] + [(None, [p]) for p in unlinked]
 
@@ -281,8 +282,16 @@ def build_rows(issues, prs, local_branches, remote_branches, active, start, end,
                 branch = local[0]
             if iss["state"] == "OPEN":
                 flags.append("no-pr")
-                if local and branch not in remote_names:
-                    flags.append("branch-local-only")
+
+        # Unpushed work: branches of an open issue that are neither a PR head
+        # nor on the remote, whether or not the issue already has PRs.
+        unpushed = []
+        if iss is not None and iss["state"] == "OPEN":
+            unpushed = [b for b in local_branches
+                        if b not in TRUNK_BRANCHES and branch_number(b) == iss["number"]
+                        and b not in pr_heads and b not in remote_names]
+            if unpushed:
+                flags.append("branch-local-only")
 
         created = (iss or p).get("createdAt")
         created_dt = _parse_ts(created)
@@ -296,6 +305,7 @@ def build_rows(issues, prs, local_branches, remote_branches, active, start, end,
             "pr": _pr_view(p) if p else None,
             "other_prs": others,
             "branch": branch,
+            "local_branches": unpushed,
             "status": status,
             "start": p.get("createdAt") if p else iss.get("createdAt"),
             "end": (p.get("mergedAt") or p.get("closedAt")) if p else None,
@@ -321,11 +331,12 @@ def assign_turns(rows: list[dict], turns: list[dict]) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     for row in rows:
         nums = _row_numbers(row)
-        branch = row.get("branch")
+        branches = {b for b in [row.get("branch"), *row.get("local_branches", [])]
+                    if b and b not in TRUNK_BRANCHES}
         picked = []
         for t in turns:
             basis = []
-            if branch and branch not in TRUNK_BRANCHES and t.get("branch") == branch:
+            if t.get("branch") in branches:
                 basis.append("branch")
             if nums & set(t.get("refs") or []):
                 basis.append("mention")

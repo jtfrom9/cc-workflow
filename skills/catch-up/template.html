@@ -60,6 +60,7 @@ tbody tr.row:hover td { background: color-mix(in srgb, var(--accent-soft) 45%, t
 .dim { color: var(--muted); }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
+.local-only { font-family: var(--font-body); font-size: .7rem; color: var(--attn); }
 .branch { display: block; font-family: var(--font-mono); font-size: .76rem; color: var(--muted); margin-top: 2px; }
 .pill { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: .78rem; font-weight: 500; white-space: nowrap; }
 .pill.merged { color: var(--merged); background: var(--merged-soft); }
@@ -308,7 +309,11 @@ const DATA = /*__CATCHUP_DATA__*/null;
         const others = (r.other_prs || []).map(n => "#" + n).join(", ");
         const link = p ? `<a href="${esc(p.url)}" target="_blank" rel="noopener" class="mono">#${p.number}</a>` : "";
         const title = p && !r.issue ? " " + esc(p.title) : "";
-        return `<td>${link}${title}${r.branch ? `<span class="branch">${esc(r.branch)}</span>` : ""}${others ? `<span class="branch">他の PR: ${esc(others)}</span>` : ""}</td>`;
+        const unpushed = (r.local_branches || []).filter(b => b !== r.branch);
+        const tag = b => (r.local_branches || []).includes(b) ? ` <span class="local-only">ローカルのみ</span>` : "";
+        const branch = r.branch ? `<span class="branch">${esc(r.branch)}${tag(r.branch)}</span>` : "";
+        const extra = unpushed.map(b => `<span class="branch">${esc(b)}${tag(b)}</span>`).join("");
+        return `<td>${link}${title}${branch}${extra}${others ? `<span class="branch">他の PR: ${esc(others)}</span>` : ""}</td>`;
       }
       case "status": {
         const flags = (r.flags || []).map(f => `<span class="flag">${esc(f)}</span>`).join("");

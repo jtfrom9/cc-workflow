@@ -42,7 +42,8 @@ python3 catch_up.py collect [--days N | --since YYYY-MM-DD [--until …]] [--rep
 
 - 標準出力に出力ディレクトリ `DIR`（`~/.cc-workflow/reports/<project>/<run-id>/`）が出る。
 - `DIR/rows.json`: `{meta, rows}`。1 行 = issue（＋紐づく PR）、または issue に紐づかない PR。
-  各行に `status`（`merged` / `open` / `closed` / `no-pr`）、時刻、ブランチ、自動の印 `flags`、
+  各行に `status`（`merged` / `open` / `closed` / `no-pr`）、時刻、ブランチ、push されていない
+  ブランチ `local_branches`、自動の印 `flags`、
   空の `action` / `note`、会話の集計 `stats` が入る。
 - `DIR/turns.json`: 行 id → その行に関係する往復（プロンプト・回答・ctx・出力・拾った基準）。
 - 実行中のこのセッションは自動で除外される（`--exclude-session <sid>` で明示も可）。
@@ -59,7 +60,7 @@ python3 catch_up.py collect [--days N | --since YYYY-MM-DD [--until …]] [--rep
 | `pr-open` | PR が Open |
 | `conflict` | Open の PR がコンフリクトしている |
 | `no-pr` | Open の issue に PR が無い |
-| `branch-local-only` | issue 番号のブランチがローカルにだけあり、push されていない |
+| `branch-local-only` | Open の issue の番号を含むブランチのうち、どの PR の head でもなく、リモートにも無いものがある（push されていない作業）。PR がマージ済み・Open の行にも付く。ブランチ名は行の `local_branches` |
 | `long-open` | 作成から `--stale-days`（既定 7）日以上 Open のまま（`age_days` に日数） |
 
 ### 2. 「対応が必要なこと」を書く（判断）
@@ -124,7 +125,8 @@ python3 catch_up.py summary DIR [--url <Artifact の URL>]
 
 ## ページの機能（`template.html`）
 
-- 列: 会話（ボタンで展開）／日時 (UTC)（見出しで昇順・降順）／issue／PR・ブランチ／状況／
+- 列: 会話（ボタンで展開）／日時 (UTC)（見出しで昇順・降順）／issue／PR・ブランチ（push されて
+  いないブランチは「ローカルのみ」付きで並べる）／状況／
   対応が必要なこと（要対応の行は左端に印）／往復・最大コンテキスト・入力合計・出力合計（チェックで表示）
 - 状況での絞り込み（すべて／対応が必要／マージ済み／Open／クローズ／PR なし）
 - 列幅はドラッグで変更、ダブルクリックで初期幅に戻す

@@ -259,6 +259,40 @@ class BuildRowsTests(unittest.TestCase):
         self.assertEqual(rows["i36"]["start"], "2026-11-25T00:00:00Z")
         self.assertIsNone(rows["i36"]["end"])
 
+    def test_unpushed_branch_beside_merged_pr(self):
+        rows = self.build([issue(20)],
+                          [pr(27, "feature/20-x", "MERGED", merged="2026-11-27T00:00:00Z")],
+                          local=["feature/20-x", "feature/20-remaining", "main"],
+                          remote=["origin/main"])
+        r = rows["i20"]
+        self.assertEqual(r["status"], "merged")
+        self.assertIn("branch-local-only", r["flags"])
+        self.assertEqual(r["branch"], "feature/20-x")
+        # The merged PR's head (deleted on the remote) is not unpushed work.
+        self.assertEqual(r["local_branches"], ["feature/20-remaining"])
+
+    def test_merged_pr_head_left_locally_is_not_flagged(self):
+        rows = self.build([issue(20)],
+                          [pr(27, "feature/20-x", "MERGED", merged="2026-11-27T00:00:00Z")],
+                          local=["feature/20-x"], remote=["origin/main"])
+        self.assertNotIn("branch-local-only", rows["i20"]["flags"])
+        self.assertEqual(rows["i20"]["local_branches"], [])
+
+    def test_unpushed_branch_beside_open_pr(self):
+        rows = self.build([issue(22)], [pr(43, "feature/22-x")],
+                          local=["feature/22-x", "fix/22-followup"],
+                          remote=["origin/feature/22-x"])
+        self.assertIn("branch-local-only", rows["i22"]["flags"])
+        self.assertEqual(rows["i22"]["local_branches"], ["fix/22-followup"])
+
+    def test_closed_issue_does_not_flag_local_branch(self):
+        rows = self.build([issue(34, "CLOSED", updated="2026-11-29T00:00:00Z",
+                                 closed="2026-11-29T00:00:00Z")],
+                          [pr(35, "feature/34-x", "MERGED", merged="2026-11-29T00:00:00Z")],
+                          local=["feature/34-more"])
+        self.assertNotIn("branch-local-only", rows["i34"]["flags"])
+        self.assertEqual(rows["i34"]["local_branches"], [])
+
     def test_long_open(self):
         rows = self.build([issue(18, created="2026-11-18T00:00:00Z")], [])
         self.assertIn("long-open", rows["i18"]["flags"])
@@ -320,6 +354,16 @@ class AssignTurnsTests(unittest.TestCase):
         r = by_id(rows)["i22"]
         self.assertEqual(r["stats"], {"turns": 2, "max_ctx": 300, "input": 4000, "output": 12})
         self.assertEqual(by_id(rows)["i30"]["stats"]["turns"], 1)
+
+    def test_turns_on_unpushed_branch(self):
+        rows = cu.build_rows([issue(20)],
+                             [pr(27, "feature/20-x", "MERGED", merged="2026-11-27T00:00:00Z")],
+                             ["feature/20-remaining"], [], set(), START, END, NOW, 7)
+        turns = [{"ts": "2026-11-29T00:00:00Z", "branch": "feature/20-remaining", "refs": [],
+                  "ctx": 1, "output": 1, "input": 1, "prompt": "p", "answer": "a",
+                  "session": "s1"}]
+        got = cu.assign_turns(rows, turns)
+        self.assertEqual([t["basis"] for t in got["i20"]], [["branch"]])
 
 
 # ----------------------------------------------------------------------
