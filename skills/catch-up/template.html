@@ -93,6 +93,11 @@ tr.conv > td { background: var(--bg); padding: 12px 14px 16px; }
 .outline .o-time { font-family: var(--font-mono); color: var(--muted); white-space: nowrap; flex: none; }
 .outline .o-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .turn.flash { border-color: var(--accent); }
+.turn.is-hidden { opacity: .55; border-style: dashed; }
+.hide-btn { font: inherit; font-size: .74rem; border: 1px solid var(--line); background: var(--bg); color: var(--muted); border-radius: 4px; padding: 0 7px; cursor: pointer; }
+.hide-btn[aria-pressed="true"] { color: var(--fg); border-color: var(--muted); }
+.hidden-note { font-size: .8rem; color: var(--muted); }
+.outline button.o-hidden { opacity: .55; text-decoration: line-through; }
 .jump { position: fixed; z-index: 6; right: calc(16px + env(safe-area-inset-right, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); display: flex; align-items: center; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: 0 4px 16px color-mix(in srgb, var(--fg) 14%, transparent); }
 .jump button { font: inherit; font-size: .82rem; border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
 .jump button:disabled { opacity: .4; cursor: default; }
@@ -110,6 +115,7 @@ tr.conv > td { background: var(--bg); padding: 12px 14px 16px; }
   <div class="toolbar">
     <div class="seg" id="filters" role="group" aria-label="状況で絞り込み"></div>
     <label class="toggle" for="show-stats"><input type="checkbox" id="show-stats"> 往復・トークン</label>
+    <label class="toggle" for="show-hidden" id="show-hidden-label"><input type="checkbox" id="show-hidden"> 非表示にした会話も表示</label>
   </div>
 
   <div class="table-box">
@@ -162,12 +168,15 @@ const DATA = /*__CATCHUP_DATA__*/null;
     asc: saved.asc !== undefined ? saved.asc : false,
     stats: !!saved.stats,
     widths: saved.widths || {},
+    hidden: new Set(Array.isArray(saved.hidden) ? saved.hidden : []),
+    showHidden: !!saved.showHidden,
     open: new Set(),
   };
   function save() {
     try {
       localStorage.setItem(KEY, JSON.stringify({ filter: state.filter, asc: state.asc,
-        stats: state.stats, widths: state.widths }));
+        stats: state.stats, widths: state.widths, hidden: Array.from(state.hidden),
+        showHidden: state.showHidden }));
     } catch (e) { /* storage unavailable: settings just won't persist */ }
   }
 
@@ -223,6 +232,14 @@ const DATA = /*__CATCHUP_DATA__*/null;
   const statsBox = document.getElementById("show-stats");
   statsBox.checked = state.stats;
   statsBox.addEventListener("change", () => { state.stats = statsBox.checked; save(); drawHead(); drawBody(); });
+
+  // Show or hide turns marked as hidden
+  const hiddenBox = document.getElementById("show-hidden");
+  hiddenBox.checked = state.showHidden;
+  document.getElementById("show-hidden-label").hidden = !D.conversations;
+  hiddenBox.addEventListener("change", () => {
+    state.showHidden = hiddenBox.checked; save(); drawBody(); updateJump();
+  });
 
   // Columns, header, resizing
   const visibleCols = () => COLS.filter(c => (!c.stat || state.stats) && (c.key !== "conv" || D.conversations));
@@ -332,6 +349,8 @@ const DATA = /*__CATCHUP_DATA__*/null;
     });
   }
   const BASIS = { branch: "ブランチ一致", mention: "番号に言及" };
+  // A turn is identified by its session and prompt time, which stay the same across runs.
+  const turnKey = t => (t.session || "") + "|" + (t.ts || "");
   function convRow(r, span) {
     let inner;
     if (turnsError) inner = `<div class="dim">${esc(turnsError)}</div>`;
@@ -339,15 +358,22 @@ const DATA = /*__CATCHUP_DATA__*/null;
     else {
       const ts = turnsCache[r.id] || [];
       const tid = i => `turn-${r.id}-${i}`;
-      const outline = ts.length > 1 ? `
-        <div class="outline-title">アウトライン（${ts.length} 往復）</div>
-        <ol class="outline">${ts.map((t, i) => `
-          <li><button type="button" data-jump="${esc(tid(i))}"><span class="o-time">${i + 1}. ${esc(utc(t.ts))}</span><span class="o-text">${esc((t.prompt || "").split("\n")[0])}</span></button></li>`).join("")}
+      // Keep each turn's original number so it stays stable while hiding others.
+      const items = ts.map((t, i) => ({ t, i, hid: state.hidden.has(turnKey(t)) }));
+      const vis = items.filter(x => state.showHidden || !x.hid);
+      const nHidden = items.filter(x => x.hid).length;
+      const hiddenNote = nHidden ? `<div class="hidden-note">非表示にした会話 ${nHidden} 件${state.showHidden ? "（表示中）" : "（「非表示にした会話も表示」で表示）"}</div>` : "";
+      const outline = vis.length > 1 ? `
+        <div class="outline-title">アウトライン（${vis.length} 往復）</div>
+        <ol class="outline">${vis.map(({ t, i, hid }) => `
+          <li><button type="button" data-jump="${esc(tid(i))}"${hid ? ' class="o-hidden"' : ""}><span class="o-time">${i + 1}. ${esc(utc(t.ts))}</span><span class="o-text">${esc((t.prompt || "").split("\n")[0])}</span></button></li>`).join("")}
         </ol>` : "";
-      inner = ts.length ? outline + ts.map((t, i) => `
-        <div class="turn" id="${esc(tid(i))}" data-row="${esc(r.id)}">
+      inner = !ts.length ? `<div class="dim">この行に関係する会話はありません</div>`
+        : hiddenNote + outline + vis.map(({ t, i, hid }) => `
+        <div class="turn${hid ? " is-hidden" : ""}" id="${esc(tid(i))}" data-row="${esc(r.id)}">
           <div class="turn-meta">
             <span class="turn-no">${i + 1} / ${ts.length}</span>
+            <button type="button" class="hide-btn" data-key="${esc(turnKey(t))}" aria-pressed="${hid}">${hid ? "非表示を解除" : "非表示にする"}</button>
             <span class="mono">${esc(utc(t.ts, true))}</span>
             <span class="mono">${esc((t.session || "").slice(0, 8))}</span>
             ${t.branch ? `<span class="mono">${esc(t.branch)}</span>` : ""}
@@ -359,13 +385,20 @@ const DATA = /*__CATCHUP_DATA__*/null;
           <div class="who">プロンプト</div>
           <div class="msg user">${esc(t.prompt)}</div>
           ${t.answer ? `<div class="who">回答</div><div class="msg ai">${esc(t.answer)}</div>` : ""}
-        </div>`).join("") : `<div class="dim">この行に関係する会話はありません</div>`;
+        </div>`).join("");
     }
     return `<tr class="conv" data-for="${esc(r.id)}"><td colspan="${span}"><div class="turns">${inner}</div></td></tr>`;
   }
   document.getElementById("body").addEventListener("click", e => {
     const o = e.target.closest("[data-jump]");
     if (o) { scrollToEl(document.getElementById(o.dataset.jump), true); return; }
+    const h = e.target.closest(".hide-btn");
+    if (h) {
+      const k = h.dataset.key;
+      if (state.hidden.has(k)) state.hidden.delete(k); else state.hidden.add(k);
+      save(); drawBody(); updateJump();
+      return;
+    }
     const b = e.target.closest(".conv-btn");
     if (!b) return;
     const id = b.dataset.row;
