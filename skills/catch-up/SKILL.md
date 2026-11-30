@@ -41,10 +41,15 @@ python3 catch_up.py collect [--days N | --since YYYY-MM-DD [--until …]] [--rep
 ```
 
 - 標準出力に出力ディレクトリ `DIR`（`~/.cc-workflow/reports/<project>/<run-id>/`）が出る。
-- `DIR/rows.json`: `{meta, rows}`。1 行 = issue（＋紐づく PR）、または issue に紐づかない PR。
-  各行に `status`（`merged` / `open` / `closed` / `no-pr`）、時刻、ブランチ、push されていない
-  ブランチ `local_branches`、自動の印 `flags`、
-  空の `action` / `note`、会話の集計 `stats` が入る。
+- `DIR/rows.json`: `{meta, rows}`。行の種類（`kind`）と id は次のとおり。
+  - `issue`（`i<N>`）: issue 1 件。紐づく PR とブランチをすべて持つ
+  - `pr`（`p<N>`）: issue に紐づかない PR
+  - `branch`（`b:<ブランチ名>`）: issue・PR のどれにも当たらないブランチでの作業
+  - `talk`（`t-<session>-<k>`）: issue のない会話。どの行にも当たらない往復を、セッションの中で
+    連続する区間ごとにまとめたもの。`title` は区間の最初のプロンプトの 1 行目
+- 各行に `status`・`title`・時刻・`links`（PR とブランチの組の一覧。`local_only` は push されて
+  いないブランチ）・`commits`（issue の番号をメッセージに含む main のコミット）・自動の印 `flags`・
+  空の `action` / `note`・会話の集計 `stats` が入る。
 - `DIR/turns.json`: 行 id → その行に関係する往復（プロンプト・回答・ctx・出力・拾った基準）。
 - 実行中のこのセッションは自動で除外される（`--exclude-session <sid>` で明示も可）。
 - 既定では `/compact` 後の要約も 1 つの往復として扱う。要約は compact 前の話題の番号を多く含み、
@@ -52,18 +57,27 @@ python3 catch_up.py collect [--days N | --since YYYY-MM-DD [--until …]] [--rep
   要約を往復として扱わず、その後の回答は compact 前の最後のプロンプトの往復にまとまる。
 - `gh` の認証が無い・リポジトリでない等で失敗したら、エラーをそのまま伝えて終了する。
 
+`status` の意味（PR の有無やマージの有無では区別しない）:
+
+| status | 表示 | 意味 |
+|---|---|---|
+| `noissue` | NoIssue | issue が無い作業で、まだ終わっていない（Open の PR、取り込まれていないブランチ、issue のない会話） |
+| `open` | Open | issue はあるが何も進んでいない（PR・番号付きのブランチ・番号に触れた main のコミットのどれも無い） |
+| `progress` | Progress | issue が Open で、上のどれかがある |
+| `closed` | Close | issue がクローズ済み。issue が無い場合は、PR がクローズ・マージされた、ブランチが main に取り込まれた・消えた |
+
 `flags` の意味:
 
 | flag | 意味 |
 |---|---|
-| `merged-but-issue-open` | PR はマージ済みだが issue が Open のまま（閉じ忘れの可能性） |
-| `pr-open` | PR が Open |
+| `merged-but-issue-open` | マージ済みの PR があり Open の PR は無いが、issue が Open のまま（閉じ忘れか、続きの作業がある） |
+| `pr-open` | Open の PR がある |
 | `conflict` | Open の PR がコンフリクトしている |
-| `no-pr` | Open の issue に PR が無い |
-| `branch-local-only` | Open の issue の番号を含むブランチのうち、どの PR の head でもなく、リモートにも無いものがある（push されていない作業）。PR がマージ済み・Open の行にも付く。ブランチ名は行の `local_branches` |
+| `branch-local-only` | PR の head でなく、リモートにも無いブランチがある（push されていない作業） |
+| `branch-gone` | `branch` 行のブランチがローカルにもリモートにも無い（削除済み） |
 | `long-open` | 作成から `--stale-days`（既定 7）日以上 Open のまま（`age_days` に日数） |
 
-### 2. 「対応が必要なこと」を書く（判断）
+### 2. 「対応が必要なこと」を書く・issue のない作業を整理する（判断）
 
 `rows.json` を読み、必要に応じて `turns.json` の該当行の会話も読んで、各行に
 `action`（対応が必要なこと）と `note`（補足）を付ける。
@@ -75,8 +89,21 @@ python3 catch_up.py collect [--days N | --since YYYY-MM-DD [--until …]] [--rep
 - `note` は状況の補足。例: 「重複でクローズ（#34 に統合）」「前提の #38 は完了。着手できる」
 - `flags` は手掛かりで、そのまま action にしなくてよい。会話から事情が分かれば
   （意図的に保留、別 PR で対応済み 等）それを優先する。
-- 書いた内容は JSON（`{"<row id>": {"action": "…", "note": "…"}}`）にしてスクラッチパッドに
-  保存し、次で反映する。存在しない行 id があると終了コード 1 で知らせる。
+
+`talk` 行（と必要なら `branch` 行）は機械的に区切っただけなので、会話を読んで整える。
+
+- `title`: 話題が分かる短い名前を付ける（例: 「README の更新」「0.16.5 のリリース」）。
+- `merge`: 同じ話題の区間（別の話題を挟んで再開したもの、別セッションの続き）を 1 行にまとめる。
+  値はまとめ先の行 id。往復はまとめ先に移り、元の行は消える。issue の行にまとめてもよい
+  （その issue の話をしていたのに番号に触れなかった往復）。
+- `status`: 作業が終わったもの（コミット・リリース済み、質問に答えて完結した等）は `closed`。
+  続いているものは `noissue` のまま。
+- 「リリースして」「/plugin」のような操作だけの往復は、関係する話題の行にまとめるか、
+  独立した行のまま `closed` にする。
+
+書いた内容は JSON（`{"<row id>": {"action": "…", "note": "…", "title": "…", "status": "…",
+"merge": "<row id>"}}`、どのキーも省略可）にしてスクラッチパッドに保存し、次で反映する。
+存在しない行 id（まとめ先を含む）があると終了コード 1、未知の `status` はエラーで知らせる。
 
 ```sh
 python3 catch_up.py annotate DIR --file <notes.json>
@@ -125,10 +152,11 @@ python3 catch_up.py summary DIR [--url <Artifact の URL>]
 
 ## ページの機能（`template.html`）
 
-- 列: 会話（ボタンで展開）／日時 (UTC)（見出しで昇順・降順）／issue／PR・ブランチ（push されて
-  いないブランチは「ローカルのみ」付きで並べる）／状況／
+- 列: 会話（ボタンで展開）／日時 (UTC)（見出しで昇順・降順）／issue（issue の無い行は「issue なし」と
+  `title`）／PR・ブランチ（`#xx 状態 (ブランチ)` を 1 行ずつ縦に並べる。push されていないブランチは
+  「ローカルのみ」、issue に触れた main のコミットは件数）／状況／
   対応が必要なこと（要対応の行は左端に印）／往復・最大コンテキスト・入力合計・出力合計（チェックで表示）
-- 状況での絞り込み（すべて／対応が必要／マージ済み／Open／クローズ／PR なし）
+- 状況での絞り込み（すべて／対応が必要／Progress／Open／NoIssue／Close）
 - 列幅はドラッグで変更、ダブルクリックで初期幅に戻す
 - 絞り込み・並び順・列幅・表示設定は localStorage に保存
 - 会話を開くと先頭にアウトライン（各往復の時刻とプロンプトの 1 行目、クリックで移動）を出し、

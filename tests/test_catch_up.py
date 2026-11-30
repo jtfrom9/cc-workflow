@@ -224,40 +224,71 @@ class LinkTests(unittest.TestCase):
 
 
 class BuildRowsTests(unittest.TestCase):
-    def build(self, issues, prs, local=(), remote=(), active=(), stale_days=7):
+    def build(self, issues, prs, local=(), remote=(), active=(), stale_days=7, commits=()):
         return by_id(cu.build_rows(issues, prs, list(local), list(remote), set(active),
-                                   START, END, NOW, stale_days))
+                                   START, END, NOW, stale_days, commits=list(commits)))
 
-    def test_merged_pr_with_issue_still_open(self):
+    def test_merged_pr_with_issue_still_open_is_progress(self):
         rows = self.build([issue(20)],
                           [pr(27, "feature/20-x", "MERGED", merged="2026-11-27T00:00:00Z")])
         r = rows["i20"]
-        self.assertEqual(r["status"], "merged")
-        self.assertEqual(r["pr"]["number"], 27)
-        self.assertEqual(r["branch"], "feature/20-x")
+        self.assertEqual(r["kind"], "issue")
+        self.assertEqual(r["status"], "progress")
+        self.assertEqual(r["title"], "issue 20")
+        self.assertEqual(r["links"], [{"pr": 27, "url": "https://github.com/o/r/pull/27",
+                                       "state": "MERGED", "branch": "feature/20-x",
+                                       "local_only": False}])
         self.assertIn("merged-but-issue-open", r["flags"])
-        self.assertEqual(r["start"], "2026-11-26T00:00:00Z")
-        self.assertEqual(r["end"], "2026-11-27T00:00:00Z")
+        self.assertEqual(r["start"], "2026-11-25T00:00:00Z")
+        self.assertIsNone(r["end"])
         self.assertEqual((r["action"], r["note"]), ("", ""))
 
     def test_open_pr_and_conflict(self):
         rows = self.build([issue(22)], [pr(43, "feature/22-x", mergeable="CONFLICTING")])
-        self.assertEqual(rows["i22"]["status"], "open")
+        self.assertEqual(rows["i22"]["status"], "progress")
         self.assertIn("pr-open", rows["i22"]["flags"])
         self.assertIn("conflict", rows["i22"]["flags"])
+        self.assertNotIn("merged-but-issue-open", rows["i22"]["flags"])
 
-    def test_issue_without_pr_and_local_only_branch(self):
+    def test_issue_with_nothing_is_open(self):
+        rows = self.build([issue(40, created="2026-11-28T00:00:00Z")], [])
+        self.assertEqual(rows["i40"]["status"], "open")
+        self.assertEqual(rows["i40"]["links"], [])
+        self.assertEqual(rows["i40"]["commits"], [])
+        self.assertEqual(rows["i40"]["flags"], [])
+
+    def test_branches_without_pr_make_progress(self):
         rows = self.build([issue(36), issue(37)], [],
                           local=["feature/36-x", "feature/37-y", "main"],
                           remote=["origin/feature/37-y", "origin/main"])
-        self.assertEqual(rows["i36"]["status"], "no-pr")
-        self.assertIn("no-pr", rows["i36"]["flags"])
+        self.assertEqual(rows["i36"]["status"], "progress")
+        self.assertEqual(rows["i36"]["links"], [{"pr": None, "url": None, "state": None,
+                                                 "branch": "feature/36-x",
+                                                 "local_only": True}])
         self.assertIn("branch-local-only", rows["i36"]["flags"])
-        self.assertEqual(rows["i36"]["branch"], "feature/36-x")
+        self.assertEqual(rows["i37"]["status"], "progress")
+        self.assertFalse(rows["i37"]["links"][0]["local_only"])
         self.assertNotIn("branch-local-only", rows["i37"]["flags"])
-        self.assertEqual(rows["i37"]["branch"], "feature/37-y")
-        self.assertEqual(rows["i36"]["start"], "2026-11-25T00:00:00Z")
-        self.assertIsNone(rows["i36"]["end"])
+
+    def test_direct_commits_on_trunk_make_progress(self):
+        c = {"sha": "abc1234", "date": "2026-11-29T00:00:00Z", "subject": "Tweak",
+             "refs": [38]}
+        rows = self.build([issue(38, created="2026-11-28T00:00:00Z"), issue(39)], [],
+                          commits=[c])
+        self.assertEqual(rows["i38"]["status"], "progress")
+        self.assertEqual(rows["i38"]["commits"],
+                         [{"sha": "abc1234", "date": "2026-11-29T00:00:00Z", "subject": "Tweak"}])
+        self.assertEqual(rows["i39"]["status"], "open")
+
+    def test_all_prs_and_branches_are_listed(self):
+        rows = self.build([issue(9)], [
+            pr(61, "feature/9-b", "OPEN", created="2026-11-27T00:00:00Z"),
+            pr(60, "feature/9-a", "CLOSED", closed="2026-11-26T00:00:00Z"),
+        ], local=["feature/9-a", "feature/9-c"], remote=["origin/feature/9-b"])
+        links = rows["i9"]["links"]
+        self.assertEqual([(x["pr"], x["branch"]) for x in links],
+                         [(60, "feature/9-a"), (61, "feature/9-b"), (None, "feature/9-c")])
+        self.assertTrue(links[2]["local_only"])
 
     def test_unpushed_branch_beside_merged_pr(self):
         rows = self.build([issue(20)],
@@ -265,33 +296,18 @@ class BuildRowsTests(unittest.TestCase):
                           local=["feature/20-x", "feature/20-remaining", "main"],
                           remote=["origin/main"])
         r = rows["i20"]
-        self.assertEqual(r["status"], "merged")
         self.assertIn("branch-local-only", r["flags"])
-        self.assertEqual(r["branch"], "feature/20-x")
         # The merged PR's head (deleted on the remote) is not unpushed work.
-        self.assertEqual(r["local_branches"], ["feature/20-remaining"])
+        self.assertEqual([(x["branch"], x["local_only"]) for x in r["links"]],
+                         [("feature/20-x", False), ("feature/20-remaining", True)])
 
-    def test_merged_pr_head_left_locally_is_not_flagged(self):
-        rows = self.build([issue(20)],
-                          [pr(27, "feature/20-x", "MERGED", merged="2026-11-27T00:00:00Z")],
-                          local=["feature/20-x"], remote=["origin/main"])
-        self.assertNotIn("branch-local-only", rows["i20"]["flags"])
-        self.assertEqual(rows["i20"]["local_branches"], [])
-
-    def test_unpushed_branch_beside_open_pr(self):
-        rows = self.build([issue(22)], [pr(43, "feature/22-x")],
-                          local=["feature/22-x", "fix/22-followup"],
-                          remote=["origin/feature/22-x"])
-        self.assertIn("branch-local-only", rows["i22"]["flags"])
-        self.assertEqual(rows["i22"]["local_branches"], ["fix/22-followup"])
-
-    def test_closed_issue_does_not_flag_local_branch(self):
+    def test_closed_issue(self):
         rows = self.build([issue(34, "CLOSED", updated="2026-11-29T00:00:00Z",
-                                 closed="2026-11-29T00:00:00Z")],
-                          [pr(35, "feature/34-x", "MERGED", merged="2026-11-29T00:00:00Z")],
-                          local=["feature/34-more"])
-        self.assertNotIn("branch-local-only", rows["i34"]["flags"])
-        self.assertEqual(rows["i34"]["local_branches"], [])
+                                 closed="2026-11-29T00:00:00Z", reason="NOT_PLANNED")],
+                          [], local=["feature/34-more"])
+        self.assertEqual(rows["i34"]["status"], "closed")
+        self.assertEqual(rows["i34"]["end"], "2026-11-29T00:00:00Z")
+        self.assertEqual(rows["i34"]["flags"], [])
 
     def test_long_open(self):
         rows = self.build([issue(18, created="2026-11-18T00:00:00Z")], [])
@@ -300,24 +316,16 @@ class BuildRowsTests(unittest.TestCase):
         rows = self.build([issue(19, created="2026-11-28T00:00:00Z")], [])
         self.assertNotIn("long-open", rows["i19"]["flags"])
 
-    def test_closed_issue_without_pr(self):
-        rows = self.build([issue(34, "CLOSED", updated="2026-11-29T00:00:00Z",
-                                 closed="2026-11-29T00:00:00Z", reason="NOT_PLANNED")], [])
-        self.assertEqual(rows["i34"]["status"], "closed")
-        self.assertEqual(rows["i34"]["flags"], [])
-
     def test_unlinked_pr_gets_own_row(self):
-        rows = self.build([], [pr(50, "chore/deps", "MERGED", merged="2026-11-29T00:00:00Z")])
-        self.assertIsNone(rows["p50"]["issue"])
-        self.assertEqual(rows["p50"]["status"], "merged")
-
-    def test_primary_pr_prefers_open_then_latest(self):
-        rows = self.build([issue(9)], [
-            pr(60, "feature/9-a", "CLOSED", closed="2026-11-26T00:00:00Z"),
-            pr(61, "feature/9-b", "OPEN", created="2026-11-27T00:00:00Z"),
-        ])
-        self.assertEqual(rows["i9"]["pr"]["number"], 61)
-        self.assertEqual(rows["i9"]["other_prs"], [60])
+        rows = self.build([], [pr(50, "chore/deps", "MERGED", merged="2026-11-29T00:00:00Z"),
+                               pr(51, "chore/ci")])
+        r = rows["p50"]
+        self.assertEqual((r["kind"], r["issue"], r["title"]), ("pr", None, "pr 50"))
+        self.assertEqual(r["status"], "closed")
+        self.assertEqual(r["start"], "2026-11-26T00:00:00Z")
+        self.assertEqual(r["end"], "2026-11-29T00:00:00Z")
+        self.assertEqual(rows["p51"]["status"], "noissue")
+        self.assertIn("pr-open", rows["p51"]["flags"])
 
     def test_window_filter_keeps_open_recent_and_active(self):
         old = dict(created="2026-10-01T00:00:00Z", updated="2026-10-02T00:00:00Z",
@@ -329,6 +337,77 @@ class BuildRowsTests(unittest.TestCase):
                            issue(4, created="2026-10-01T00:00:00Z")],
                           [], active=[2])
         self.assertEqual(sorted(rows), ["i2", "i3", "i4"])
+
+
+def turn(ts, prompt, branch="main", refs=(), session="s1"):
+    return {"ts": ts, "branch": branch, "refs": list(refs), "ctx": 1, "output": 1,
+            "input": 1, "prompt": prompt, "answer": "a", "session": session}
+
+
+class IssuelessRowsTests(unittest.TestCase):
+    def run_rows(self, turns, local=(), remote=(), merged=(), issues=(), prs=()):
+        rows = cu.build_rows(list(issues), list(prs), list(local), list(remote), set(),
+                             START, END, NOW, 7)
+        assigned = cu.assign_turns(rows, turns)
+        extra, extra_assigned = cu.issueless_rows(rows, turns, assigned, list(local),
+                                                  list(remote), set(merged))
+        return by_id(extra), extra_assigned
+
+    def test_branch_without_issue(self):
+        turns = [turn("2026-11-28T00:00:00Z", "build the dashboard", "worktree-dash"),
+                 turn("2026-11-28T01:00:00Z", "more", "worktree-dash", refs=[20])]
+        rows, got = self.run_rows(turns, local=["main", "worktree-dash"], issues=[issue(20)])
+        r = rows["b:worktree-dash"]
+        self.assertEqual((r["kind"], r["issue"], r["title"]),
+                         ("branch", None, "worktree-dash"))
+        self.assertEqual(r["status"], "noissue")
+        self.assertEqual(r["links"], [{"pr": None, "url": None, "state": None,
+                                       "branch": "worktree-dash", "local_only": True}])
+        self.assertIn("branch-local-only", r["flags"])
+        self.assertEqual((r["start"], r["end"]),
+                         ("2026-11-28T00:00:00Z", "2026-11-28T01:00:00Z"))
+        self.assertEqual([t["prompt"] for t in got["b:worktree-dash"]],
+                         ["build the dashboard", "more"])
+        self.assertEqual(got["b:worktree-dash"][0]["basis"], ["branch"])
+
+    def test_merged_or_deleted_branch_is_closed(self):
+        turns = [turn("2026-11-28T00:00:00Z", "x", "topic-a"),
+                 turn("2026-11-28T01:00:00Z", "y", "topic-gone")]
+        rows, _ = self.run_rows(turns, local=["topic-a"], remote=["origin/topic-a"],
+                                merged=["topic-a"])
+        self.assertEqual(rows["b:topic-a"]["status"], "closed")
+        self.assertNotIn("branch-local-only", rows["b:topic-a"]["flags"])
+        self.assertEqual(rows["b:topic-gone"]["status"], "closed")
+        self.assertIn("branch-gone", rows["b:topic-gone"]["flags"])
+
+    def test_issue_and_pr_branches_get_no_branch_row(self):
+        turns = [turn("2026-11-28T00:00:00Z", "x", "feature/20-x"),
+                 turn("2026-11-28T01:00:00Z", "y", "chore/ci")]
+        rows, _ = self.run_rows(turns, issues=[issue(20)], prs=[pr(51, "chore/ci")])
+        self.assertEqual(rows, {})
+
+    def test_unassigned_trunk_turns_split_into_segments(self):
+        turns = [turn("2026-11-28T00:00:00Z", "first topic\nmore lines"),
+                 turn("2026-11-28T00:10:00Z", "follow up"),
+                 turn("2026-11-28T00:20:00Z", "fix #20", refs=[20]),
+                 turn("2026-11-28T00:30:00Z", "another"),
+                 turn("2026-11-28T00:05:00Z", "other session", session="s2abcdefghij")]
+        rows, got = self.run_rows(turns, issues=[issue(20)])
+        self.assertEqual(sorted(rows), ["t-s1-1", "t-s1-2", "t-s2abcdef-1"])
+        r = rows["t-s1-1"]
+        self.assertEqual((r["kind"], r["title"], r["status"]),
+                         ("talk", "first topic", "noissue"))
+        self.assertEqual((r["start"], r["end"]),
+                         ("2026-11-28T00:00:00Z", "2026-11-28T00:10:00Z"))
+        self.assertEqual(r["links"], [])
+        self.assertEqual([t["prompt"] for t in got["t-s1-1"]],
+                         ["first topic\nmore lines", "follow up"])
+        self.assertEqual(got["t-s1-1"][0]["basis"], ["session"])
+        self.assertEqual([t["prompt"] for t in got["t-s1-2"]], ["another"])
+
+    def test_long_first_line_is_clipped(self):
+        rows, _ = self.run_rows([turn("2026-11-28T00:00:00Z", "あ" * 100)])
+        self.assertEqual(rows["t-s1-1"]["title"], "あ" * 59 + "…")
 
 
 class AssignTurnsTests(unittest.TestCase):
@@ -372,44 +451,77 @@ class AssignTurnsTests(unittest.TestCase):
 
 def sample_rows():
     rows = cu.build_rows(
-        [issue(20), issue(22), issue(36)],
+        [issue(20), issue(22), issue(36), issue(40)],
         [pr(27, "feature/20-x", "MERGED", merged="2026-11-27T00:00:00Z"),
          pr(43, "feature/22-x")],
         ["feature/36-x"], [], set(), START, END, NOW, 7)
-    return rows
+    turns = [turn("2026-11-28T00:00:00Z", "tidy the README"),
+             turn("2026-11-28T00:10:00Z", "fix #20", refs=[20]),
+             turn("2026-11-28T00:20:00Z", "README again")]
+    assigned = cu.assign_turns(rows, turns)
+    extra, extra_assigned = cu.issueless_rows(rows, turns, assigned, [], [], set())
+    assigned.update(extra_assigned)
+    rows += extra
+    cu.attach_stats(rows, assigned)
+    return rows, assigned
 
 
 class SummaryTests(unittest.TestCase):
+    META = {"start": START.isoformat(), "end": END.isoformat(), "days": 7}
+
     def test_counts_and_actions(self):
-        rows = sample_rows()
+        rows, _ = sample_rows()
         r = by_id(rows)
         r["i22"]["action"] = "コンフリクトなし、マージ待ち"
-        r["i20"]["action"] = "#27 はマージ済みだが #20 が Open → 閉じ忘れ？"
         r["i36"]["action"] = "ブランチがローカルにだけある"
-        meta = {"start": START.isoformat(), "end": END.isoformat(), "days": 7}
-        out = cu.summary_text(rows, meta, url="https://example/a")
+        r["t-s1-1"]["action"] = "コミットする"
+        out = cu.summary_text(rows, self.META, url="https://example/a")
         lines = out.splitlines()
-        self.assertEqual(lines[0], "直近 7 日（11/23–11/30）: マージ 1 件・Open の PR 1 件・"
-                                   "PR のない issue 1 件")
-        self.assertIn("- #43（#22）コンフリクトなし、マージ待ち", lines)
-        self.assertIn("- #27（#20）#27 はマージ済みだが #20 が Open → 閉じ忘れ？", lines)
+        self.assertEqual(lines[0], "直近 7 日（11/23–11/30）: Progress 3 件・Open 1 件・"
+                                   "NoIssue 2 件・Close 0 件")
+        self.assertIn("- #22 コンフリクトなし、マージ待ち", lines)
         self.assertIn("- #36 ブランチがローカルにだけある", lines)
+        self.assertIn("- 「tidy the README」コミットする", lines)
         self.assertEqual(lines[-1], "https://example/a")
 
     def test_no_actions(self):
-        meta = {"start": START.isoformat(), "end": END.isoformat(), "days": 7}
-        out = cu.summary_text(sample_rows(), meta)
-        self.assertIn("対応が必要なものはありません", out)
+        rows, _ = sample_rows()
+        self.assertIn("対応が必要なものはありません", cu.summary_text(rows, self.META))
 
 
 class AnnotateTests(unittest.TestCase):
     def test_annotate_updates_action_and_note(self):
-        rows = sample_rows()
+        rows, turns = sample_rows()
         unknown = cu.annotate(rows, {"i22": {"action": "merge", "note": "ok"},
-                                     "i99": {"action": "x"}})
+                                     "i99": {"action": "x"}}, turns)
         self.assertEqual(by_id(rows)["i22"]["action"], "merge")
         self.assertEqual(by_id(rows)["i22"]["note"], "ok")
         self.assertEqual(unknown, ["i99"])
+
+    def test_title_status_and_merge(self):
+        rows, turns = sample_rows()
+        unknown = cu.annotate(rows, {
+            "t-s1-1": {"title": "README の整理", "status": "closed"},
+            "t-s1-2": {"merge": "t-s1-1"},
+        }, turns)
+        self.assertEqual(unknown, [])
+        r = by_id(rows)
+        self.assertNotIn("t-s1-2", r)
+        self.assertNotIn("t-s1-2", turns)
+        self.assertEqual((r["t-s1-1"]["title"], r["t-s1-1"]["status"]),
+                         ("README の整理", "closed"))
+        self.assertEqual([t["prompt"] for t in turns["t-s1-1"]],
+                         ["tidy the README", "README again"])
+        self.assertEqual(r["t-s1-1"]["stats"]["turns"], 2)
+        self.assertEqual(r["t-s1-1"]["end"], "2026-11-28T00:20:00Z")
+
+    def test_merge_into_unknown_row_and_bad_status(self):
+        rows, turns = sample_rows()
+        unknown = cu.annotate(rows, {"t-s1-2": {"merge": "t-zz-9"}}, turns)
+        self.assertEqual(unknown, ["t-zz-9"])
+        self.assertIn("t-s1-2", by_id(rows))
+        with self.assertRaises(ValueError):
+            cu.annotate(rows, {"i22": {"status": "merged"}}, turns)
 
 
 class RenderTests(unittest.TestCase):
@@ -420,7 +532,7 @@ class RenderTests(unittest.TestCase):
         return json.loads(s.replace("<\\/", "</"))
 
     def test_injects_rows_and_turns_url(self):
-        rows = sample_rows()
+        rows, _ = sample_rows()
         rows[0]["note"] = "</script><b>"
         html = cu.render_html(self.TEMPLATE, rows, {"project": "p"}, {"i20": []})
         self.assertNotIn("</script><b>", html)
@@ -431,7 +543,7 @@ class RenderTests(unittest.TestCase):
         self.assertIsNone(data["turns"])
 
     def test_inline_and_no_conversations(self):
-        rows = sample_rows()
+        rows, _ = sample_rows()
         data = self.payload(cu.render_html(self.TEMPLATE, rows, {}, {"i20": [1]}, inline=True))
         self.assertEqual(data["turns"], {"i20": [1]})
         data = self.payload(cu.render_html(self.TEMPLATE, rows, {}, {"i20": [1]},
@@ -485,8 +597,12 @@ class CollectTests(unittest.TestCase):
             write(other, "s3", [user("#20 elsewhere", "2026-11-28T00:00:00Z")])
             write(main_dir, "s4", [user("summary of #22 work", "2026-11-28T05:00:00Z",
                                         isCompactSummary=True)])
+            write(main_dir, "s5", [user("tidy docs", "2026-11-28T06:00:00Z")])
 
             canned = {
+                "--merged": "refs/heads/main\n",
+                "log": "abc1234\x1f2026-11-29T00:00:00Z\x1fTweak\x1fFixes #20\n\x1e\n"
+                       "def5678\x1f2026-11-29T01:00:00Z\x1fUnrelated\x1f\x1e\n",
                 "issue": [issue(20), issue(22)],
                 "pr": [pr(43, "feature/22-x")],
                 "worktree": f"worktree {root.as_posix()}\nbranch refs/heads/main\n\n"
@@ -518,6 +634,11 @@ class CollectTests(unittest.TestCase):
             self.assertEqual([t["prompt"] for t in turns["i20"]], ["look at #20"])
             self.assertEqual([t["prompt"] for t in turns["i22"]], ["go"])
             self.assertEqual(turns["i22"][0]["basis"], ["branch"])
+            self.assertEqual(rows["i20"]["commits"], [
+                {"sha": "abc1234", "date": "2026-11-29T00:00:00Z", "subject": "Tweak"}])
+            self.assertEqual(rows["t-s5-1"]["title"], "tidy docs")
+            self.assertEqual(rows["t-s5-1"]["stats"]["turns"], 1)
+            self.assertEqual([t["prompt"] for t in turns["t-s5-1"]], ["tidy docs"])
             gh_calls = [c for c in calls if c[0] == "gh"]
             self.assertTrue(all("--repo" in c and "o/r" in c for c in gh_calls))
 

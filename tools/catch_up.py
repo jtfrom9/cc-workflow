@@ -9,7 +9,7 @@ Stages::
 
     catch_up.py collect [--days N | --since YYYY-MM-DD [--until YYYY-MM-DD]]
                         [--repo owner/name] [--exclude-session SID] [--out-dir DIR]
-        -> DIR/rows.json   one row per issue (plus its PR), state, times, flags
+        -> DIR/rows.json   one row per issue / issue-less work, status, links, flags
         -> DIR/turns.json  per-row conversation turns
     catch_up.py annotate DIR [--file notes.json]   (default: JSON on stdin)
     catch_up.py render DIR [--no-conversations] [--inline]   -> DIR/index.html
@@ -211,15 +211,8 @@ def link_prs(issues: list[dict], prs: list[dict]) -> dict[int, int | None]:
     return out
 
 
-def _pr_rank(p: dict):
-    state_rank = {"OPEN": 2, "MERGED": 1}.get(p.get("state"), 0)
-    return (state_rank, p.get("createdAt") or "")
-
-
-def _pr_view(p: dict) -> dict:
-    return {k: p.get(k) for k in ("number", "title", "url", "state", "createdAt",
-                                  "mergedAt", "closedAt", "isDraft", "mergeable")} | {
-        "branch": p.get("headRefName")}
+STATUSES = ("noissue", "open", "progress", "closed")
+TITLE_LIMIT = 60
 
 
 def _issue_view(i: dict) -> dict:
@@ -227,17 +220,46 @@ def _issue_view(i: dict) -> dict:
                                   "createdAt", "closedAt")}
 
 
+def _pr_link(p: dict) -> dict:
+    return {"pr": p["number"], "url": p.get("url"), "state": p.get("state"),
+            "branch": p.get("headRefName"), "local_only": False}
+
+
+def _branch_link(branch: str, remote_names: set) -> dict:
+    return {"pr": None, "url": None, "state": None, "branch": branch,
+            "local_only": branch not in remote_names}
+
+
 def _in_window(ts, start, end) -> bool:
     dt = _parse_ts(ts)
     return dt is not None and start <= dt < end
 
 
-def build_rows(issues, prs, local_branches, remote_branches, active, start, end,
-               now, stale_days) -> list[dict]:
-    """One row per issue (with its primary PR) plus one per unlinked PR.
+def _pr_flags(plist: list[dict]) -> list[str]:
+    flags = []
+    open_prs = [p for p in plist if p["state"] == "OPEN"]
+    if open_prs:
+        flags.append("pr-open")
+        if any(p.get("mergeable") == "CONFLICTING" for p in open_prs):
+            flags.append("conflict")
+    return flags
 
-    A row is kept when it is still open, was updated inside the window, or
-    one of its numbers appears in ``active`` (mentioned in recent turns).
+
+def _row(rid, kind, issue, title, links, status, start, end, flags, commits=(),
+         age=None) -> dict:
+    return {"id": rid, "kind": kind, "issue": issue, "title": title, "links": links,
+            "commits": list(commits), "status": status, "start": start, "end": end,
+            "age_days": age, "flags": flags, "action": "", "note": ""}
+
+
+def build_rows(issues, prs, local_branches, remote_branches, active, start, end,
+               now, stale_days, commits=()) -> list[dict]:
+    """One row per issue (with all its PRs and branches) plus one per unlinked PR.
+
+    An open issue is ``progress`` once anything shows work on it (a PR in any
+    state, a branch carrying its number, or a trunk commit mentioning it) and
+    ``open`` otherwise. A row is kept when it is still open, was updated
+    inside the window, or one of its numbers appears in ``active``.
     """
     links = link_prs(issues, prs)
     by_issue: dict[int, list[dict]] = {}
@@ -250,80 +272,84 @@ def build_rows(issues, prs, local_branches, remote_branches, active, start, end,
         unlinked.extend(by_issue.pop(n))
 
     remote_names = {r.split("/", 1)[1] for r in remote_branches if "/" in r}
+    all_branches = [b for b in dict.fromkeys(list(local_branches) + sorted(remote_names))
+                    if b not in TRUNK_BRANCHES]
     pr_heads = {x.get("headRefName") for x in prs}
-    groups = [(i, sorted(by_issue.get(i["number"], []), key=_pr_rank, reverse=True))
-              for i in issues] + [(None, [p]) for p in unlinked]
+
+    def age_of(created):
+        dt = _parse_ts(created)
+        return (now - dt).days if dt else None
+
+    def keep(open_, updated, numbers):
+        return open_ or any(_in_window(u, start, end) for u in updated) or numbers & active
 
     rows = []
-    for iss, plist in groups:
-        p = plist[0] if plist else None
-        others = [x["number"] for x in plist[1:]]
-        open_ = (iss is not None and iss["state"] == "OPEN") or (p and p["state"] == "OPEN")
-        updated = [x.get("updatedAt") for x in ([iss] if iss else []) + plist]
-        numbers = {x["number"] for x in ([iss] if iss else []) + plist}
-        if not (open_ or any(_in_window(u, start, end) for u in updated) or numbers & active):
+    for iss in issues:
+        n = iss["number"]
+        plist = sorted(by_issue.get(n, []), key=lambda x: x.get("createdAt") or "")
+        open_ = iss["state"] == "OPEN"
+        updated = [x.get("updatedAt") for x in [iss] + plist]
+        if not keep(open_, updated, {n} | {x["number"] for x in plist}):
             continue
-
+        row_links = [_pr_link(p) for p in plist]
+        row_links += [_branch_link(b, remote_names) for b in all_branches
+                      if branch_number(b) == n and b not in pr_heads]
+        row_commits = [{k: c.get(k) for k in ("sha", "date", "subject")}
+                       for c in commits if n in (c.get("refs") or [])]
         flags = []
-        branch = p.get("headRefName") if p else None
-        if p:
-            status = {"MERGED": "merged", "OPEN": "open"}.get(p["state"], "closed")
-            if p["state"] == "MERGED" and iss and iss["state"] == "OPEN":
+        if open_:
+            status = "progress" if (row_links or row_commits) else "open"
+            if any(p["state"] == "MERGED" for p in plist) and \
+                    not any(p["state"] == "OPEN" for p in plist):
                 flags.append("merged-but-issue-open")
-            if p["state"] == "OPEN":
-                flags.append("pr-open")
-                if p.get("mergeable") == "CONFLICTING":
-                    flags.append("conflict")
-        else:
-            status = "no-pr" if iss["state"] == "OPEN" else "closed"
-            local = [b for b in local_branches
-                     if b not in TRUNK_BRANCHES and branch_number(b) == iss["number"]]
-            if local:
-                branch = local[0]
-            if iss["state"] == "OPEN":
-                flags.append("no-pr")
-
-        # Unpushed work: branches of an open issue that are neither a PR head
-        # nor on the remote, whether or not the issue already has PRs.
-        unpushed = []
-        if iss is not None and iss["state"] == "OPEN":
-            unpushed = [b for b in local_branches
-                        if b not in TRUNK_BRANCHES and branch_number(b) == iss["number"]
-                        and b not in pr_heads and b not in remote_names]
-            if unpushed:
+            flags += _pr_flags(plist)
+            if any(x["local_only"] for x in row_links):
                 flags.append("branch-local-only")
-
-        created = (iss or p).get("createdAt")
-        created_dt = _parse_ts(created)
-        age = (now - created_dt).days if created_dt else None
+        else:
+            status = "closed"
+        age = age_of(iss.get("createdAt"))
         if open_ and age is not None and age >= stale_days:
             flags.append("long-open")
+        rows.append(_row(f"i{n}", "issue", _issue_view(iss), iss.get("title") or "",
+                         row_links, status, iss.get("createdAt"), iss.get("closedAt"),
+                         flags, row_commits, age))
 
-        rows.append({
-            "id": f"i{iss['number']}" if iss else f"p{p['number']}",
-            "issue": _issue_view(iss) if iss else None,
-            "pr": _pr_view(p) if p else None,
-            "other_prs": others,
-            "branch": branch,
-            "local_branches": unpushed,
-            "status": status,
-            "start": p.get("createdAt") if p else iss.get("createdAt"),
-            "end": (p.get("mergedAt") or p.get("closedAt")) if p else None,
-            "age_days": age,
-            "flags": flags,
-            "action": "",
-            "note": "",
-        })
+    for p in unlinked:
+        open_ = p["state"] == "OPEN"
+        if not keep(open_, [p.get("updatedAt")], {p["number"]}):
+            continue
+        age = age_of(p.get("createdAt"))
+        flags = _pr_flags([p])
+        if open_ and age is not None and age >= stale_days:
+            flags.append("long-open")
+        rows.append(_row(f"p{p['number']}", "pr", None, p.get("title") or "",
+                         [_pr_link(p)], "noissue" if open_ else "closed",
+                         p.get("createdAt"), p.get("mergedAt") or p.get("closedAt"),
+                         flags, age=age))
     rows.sort(key=lambda r: r["start"] or "")
     return rows
 
 
 def _row_numbers(row: dict) -> set[int]:
-    nums = set(row["other_prs"])
-    for key in ("issue", "pr"):
-        if row[key]:
-            nums.add(row[key]["number"])
+    nums = {x["pr"] for x in row.get("links", []) if x.get("pr")}
+    if row.get("issue"):
+        nums.add(row["issue"]["number"])
     return nums
+
+
+def _row_branches(row: dict) -> set[str]:
+    return {x["branch"] for x in row.get("links", [])
+            if x.get("branch") and x["branch"] not in TRUNK_BRANCHES}
+
+
+def _turn_item(t: dict, basis: list[str]) -> dict:
+    item = {k: v for k, v in t.items() if k != "refs"}
+    item["basis"] = basis
+    return item
+
+
+def _turn_key(t: dict) -> tuple:
+    return (t.get("session"), t.get("ts"), t.get("prompt"))
 
 
 def assign_turns(rows: list[dict], turns: list[dict]) -> dict[str, list[dict]]:
@@ -331,35 +357,117 @@ def assign_turns(rows: list[dict], turns: list[dict]) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     for row in rows:
         nums = _row_numbers(row)
-        branches = {b for b in [row.get("branch"), *row.get("local_branches", [])]
-                    if b and b not in TRUNK_BRANCHES}
+        branches = _row_branches(row)
+        issue_no = row["issue"]["number"] if row.get("issue") else None
         picked = []
         for t in turns:
             basis = []
-            if t.get("branch") in branches:
+            b = t.get("branch")
+            if b in branches or (issue_no is not None and b not in TRUNK_BRANCHES
+                                 and branch_number(b) == issue_no):
                 basis.append("branch")
             if nums & set(t.get("refs") or []):
                 basis.append("mention")
             if basis:
-                item = {k: v for k, v in t.items() if k != "refs"}
-                item["basis"] = basis
-                picked.append(item)
+                picked.append(_turn_item(t, basis))
         if picked:
             out[row["id"]] = sorted(picked, key=lambda x: x.get("ts") or "")
     return out
 
 
+def _first_line(text: str) -> str:
+    line = (text or "").strip().split("\n", 1)[0].strip()
+    return line if len(line) <= TITLE_LIMIT else line[: TITLE_LIMIT - 1] + "…"
+
+
+def issueless_rows(rows, turns, assigned, local_branches, remote_branches, merged):
+    """Rows for work without an issue: feature branches and trunk conversations.
+
+    A non-trunk branch that no row covers becomes a ``b:<branch>`` row with
+    every turn on it. Turns still unassigned after that are split per session
+    into runs of consecutive turns, each a ``t-<session>-<k>`` row titled by
+    its first prompt line. Returns ``(new_rows, new_assigned)``.
+    """
+    covered = set()
+    numbers = set()
+    for row in rows:
+        covered |= _row_branches(row)
+        numbers |= _row_numbers(row)
+    remote_names = {r.split("/", 1)[1] for r in remote_branches if "/" in r}
+    existing = set(local_branches) | remote_names
+
+    new_rows: list[dict] = []
+    new_assigned: dict[str, list[dict]] = {}
+    by_branch: dict[str, list[dict]] = {}
+    for t in sorted(turns, key=lambda x: x.get("ts") or ""):
+        b = t.get("branch")
+        if not b or b in TRUNK_BRANCHES or b in covered or branch_number(b) in numbers:
+            continue
+        by_branch.setdefault(b, []).append(t)
+    for b, ts in by_branch.items():
+        flags = []
+        if b not in existing:
+            status = "closed"
+            flags.append("branch-gone")
+        elif b in merged:
+            status = "closed"
+        else:
+            status = "noissue"
+            if b not in remote_names:
+                flags.append("branch-local-only")
+        rid = f"b:{b}"
+        new_rows.append(_row(rid, "branch", None, b, [_branch_link(b, remote_names)],
+                             status, ts[0].get("ts"), ts[-1].get("ts"), flags))
+        new_assigned[rid] = [_turn_item(t, ["branch"]) for t in ts]
+
+    taken = {_turn_key(t) for lst in list(assigned.values()) + list(new_assigned.values())
+             for t in lst}
+    sessions: dict[str, list[dict]] = {}
+    for t in turns:
+        sessions.setdefault(t.get("session") or "", []).append(t)
+    for sid in sorted(sessions):
+        k = 0
+        run: list[dict] = []
+
+        def flush():
+            nonlocal k, run
+            if run:
+                k += 1
+                rid = f"t-{sid[:8]}-{k}"
+                new_rows.append(_row(rid, "talk", None, _first_line(run[0].get("prompt")),
+                                     [], "noissue", run[0].get("ts"), run[-1].get("ts"), []))
+                new_assigned[rid] = [_turn_item(t, ["session"]) for t in run]
+            run = []
+
+        for t in sorted(sessions[sid], key=lambda x: x.get("ts") or ""):
+            if _turn_key(t) in taken:
+                flush()
+            else:
+                run.append(t)
+        flush()
+    return new_rows, new_assigned
+
+
+def _stats(ts: list[dict]) -> dict:
+    return {"turns": len(ts),
+            "max_ctx": max((t["ctx"] for t in ts), default=0),
+            "input": sum(t.get("input", 0) for t in ts),
+            "output": sum(t["output"] for t in ts)}
+
+
 def attach_stats(rows: list[dict], assigned: dict[str, list[dict]]) -> None:
     for row in rows:
-        ts = assigned.get(row["id"], [])
-        row["stats"] = {"turns": len(ts),
-                        "max_ctx": max((t["ctx"] for t in ts), default=0),
-                        "input": sum(t.get("input", 0) for t in ts),
-                        "output": sum(t["output"] for t in ts)}
+        row["stats"] = _stats(assigned.get(row["id"], []))
 
 
-def annotate(rows: list[dict], notes: dict) -> list[str]:
-    """Apply ``{row_id: {action, note}}``; return ids that matched no row."""
+def annotate(rows: list[dict], notes: dict, turns: dict | None = None) -> list[str]:
+    """Apply ``{row_id: {action, note, title, status, merge}}``.
+
+    ``merge`` moves the row's turns into the named row and drops the row.
+    Returns ids (row or merge target) that matched no row; raises
+    ``ValueError`` for an unknown status.
+    """
+    turns = turns if turns is not None else {}
     index = {r["id"]: r for r in rows}
     unknown = []
     for rid, vals in notes.items():
@@ -367,9 +475,28 @@ def annotate(rows: list[dict], notes: dict) -> list[str]:
         if row is None:
             unknown.append(rid)
             continue
-        for key in ("action", "note"):
+        status = vals.get("status")
+        if status is not None and status not in STATUSES:
+            raise ValueError(f"{rid}: unknown status {status!r}")
+        for key in ("action", "note", "title", "status"):
             if key in vals:
                 row[key] = vals[key] or ""
+        target_id = vals.get("merge")
+        if not target_id:
+            continue
+        target = index.get(target_id)
+        if target is None or target is row:
+            unknown.append(target_id)
+            continue
+        merged = sorted(turns.get(target_id, []) + turns.pop(rid, []),
+                        key=lambda x: x.get("ts") or "")
+        turns[target_id] = merged
+        target["stats"] = _stats(merged)
+        if merged and target["kind"] in ("talk", "branch"):
+            target["start"] = merged[0].get("ts")
+            target["end"] = merged[-1].get("ts")
+        rows.remove(row)
+        del index[rid]
     return unknown
 
 
@@ -378,9 +505,11 @@ def annotate(rows: list[dict], notes: dict) -> list[str]:
 # ----------------------------------------------------------------------
 
 def row_label(row: dict) -> str:
-    if row["pr"] and row["issue"]:
-        return f"#{row['pr']['number']}（#{row['issue']['number']}）"
-    return f"#{(row['issue'] or row['pr'])['number']}"
+    if row.get("issue"):
+        return f"#{row['issue']['number']}"
+    if row.get("kind") == "pr":
+        return f"#{row['links'][0]['pr']}"
+    return f"「{row.get('title') or row['id']}」"
 
 
 def _window(meta: dict):
@@ -407,22 +536,19 @@ def page_title(meta: dict) -> str:
 
 
 def summary_text(rows: list[dict], meta: dict, url: str | None = None) -> str:
-    start, end = _window(meta)
-    merged = sum(1 for r in rows if r["status"] == "merged"
-                 and _in_window(r["pr"].get("mergedAt"), start, end))
-    open_prs = sum(1 for r in rows if r["status"] == "open")
-    no_pr = sum(1 for r in rows if r["status"] == "no-pr")
+    count = {k: sum(1 for r in rows if r["status"] == k) for k in STATUSES}
     days = meta.get("days")
     span = f"直近 {days} 日" if days else "期間"
     lines = [f"{span}（{period_label(meta)}）: "
-             f"マージ {merged} 件・Open の PR {open_prs} 件・PR のない issue {no_pr} 件", ""]
+             f"Progress {count['progress']} 件・Open {count['open']} 件・"
+             f"NoIssue {count['noissue']} 件・Close {count['closed']} 件", ""]
     actions = [r for r in rows if r.get("action")]
     if actions:
         lines.append("対応が必要なもの")
         for r in actions:
             label = row_label(r)
-            # A full-width closing paren already separates the label visually.
-            sep = "" if label.endswith("）") else " "
+            # A full-width closing bracket already separates the label visually.
+            sep = "" if label.endswith(("）", "」")) else " "
             lines.append(f"- {label}{sep}{r['action']}")
     else:
         lines.append("対応が必要なものはありません")
@@ -492,6 +618,21 @@ def collect(root: Path, out_dir: Path, start, end, now, runner=run_cmd,
     local = [r[len("refs/heads/"):] for r in refs if r.startswith("refs/heads/")]
     remote = [r[len("refs/remotes/"):] for r in refs
               if r.startswith("refs/remotes/") and not r.endswith("/HEAD")]
+    merged = set()
+    for r in git("for-each-ref", "--merged", "HEAD", "--format=%(refname)",
+                 "refs/heads", "refs/remotes").split():
+        for prefix in ("refs/heads/", "refs/remotes/"):
+            if r.startswith(prefix):
+                name = r[len(prefix):]
+                merged.add(name.split("/", 1)[1] if prefix == "refs/remotes/" else name)
+    # Trunk commits; refs come from the whole message ("Fixes #N" in the body).
+    commits = []
+    log = git("log", "HEAD", "-n", "1000", "--format=%h%x1f%cI%x1f%s%x1f%b%x1e")
+    for rec in log.split("\x1e"):
+        parts = rec.strip("\n").split("\x1f")
+        if len(parts) == 4:
+            commits.append({"sha": parts[0], "date": parts[1], "subject": parts[2],
+                            "refs": sorted(extract_refs(parts[2] + "\n" + parts[3]))})
 
     projects_root = projects_root or Path.home() / ".claude" / "projects"
     turns = []
@@ -510,8 +651,12 @@ def collect(root: Path, out_dir: Path, start, end, now, runner=run_cmd,
         if n is not None:
             active.add(n)
 
-    rows = build_rows(issues, prs, local, remote, active, start, end, now, stale_days)
+    rows = build_rows(issues, prs, local, remote, active, start, end, now, stale_days,
+                      commits=commits)
     assigned = assign_turns(rows, turns)
+    extra, extra_assigned = issueless_rows(rows, turns, assigned, local, remote, merged)
+    rows += extra
+    assigned.update(extra_assigned)
     attach_stats(rows, assigned)
 
     meta = {"project": root.name, "root": str(root), "repo": repo,
@@ -574,8 +719,16 @@ def _cmd_annotate(args) -> int:
     data = _read_json(d / "rows.json")
     notes = json.loads(Path(args.file).read_text(encoding="utf-8") if args.file
                        else sys.stdin.read())
-    unknown = annotate(data["rows"], notes)
+    turns_path = d / "turns.json"
+    turns = _read_json(turns_path) if turns_path.is_file() else {}
+    try:
+        unknown = annotate(data["rows"], notes, turns)
+    except ValueError as e:
+        print(f"catch_up: {e}", file=sys.stderr)
+        return 1
     _write_json(d / "rows.json", data)
+    if turns_path.is_file():
+        _write_json(turns_path, turns)
     if unknown:
         print(f"catch_up: unknown row ids: {', '.join(unknown)}", file=sys.stderr)
         return 1

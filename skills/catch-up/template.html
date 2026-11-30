@@ -60,13 +60,17 @@ tbody tr.row:hover td { background: color-mix(in srgb, var(--accent-soft) 45%, t
 .dim { color: var(--muted); }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
-.local-only { font-family: var(--font-body); font-size: .7rem; color: var(--attn); }
-.branch { display: block; font-family: var(--font-mono); font-size: .76rem; color: var(--muted); margin-top: 2px; }
+.local-only { font-family: var(--font-body); font-size: .68rem; color: var(--attn); }
+.links { display: grid; gap: 3px; }
+.link { line-height: 1.35; }
+.link .branch { font-family: var(--font-mono); font-size: .7rem; color: var(--muted); overflow-wrap: anywhere; }
+.link .pr-state { font-size: .68rem; color: var(--muted); }
+.no-issue { font-size: .72rem; color: var(--muted); border: 1px dashed var(--line); border-radius: 4px; padding: 0 5px; margin-right: 4px; }
 .pill { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: .78rem; font-weight: 500; white-space: nowrap; }
-.pill.merged { color: var(--merged); background: var(--merged-soft); }
-.pill.open { color: var(--open); background: var(--open-soft); }
+.pill.progress { color: var(--open); background: var(--open-soft); }
+.pill.open { color: var(--nopr); background: var(--nopr-soft); }
+.pill.noissue { color: var(--merged); background: var(--merged-soft); }
 .pill.closed { color: var(--closed); background: var(--closed-soft); }
-.pill.no-pr { color: var(--nopr); background: var(--nopr-soft); }
 .flags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .flag { font-family: var(--font-mono); font-size: .7rem; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
 .action { font-weight: 500; }
@@ -142,9 +146,10 @@ const DATA = /*__CATCHUP_DATA__*/null;
   const rows = D.rows || [];
   const KEY = "catchup:" + (meta.project || "default");
 
-  const STATUS = { merged: "マージ済み", open: "Open", closed: "クローズ", "no-pr": "PR なし" };
-  const FILTERS = [["all", "すべて"], ["attn", "対応が必要"], ["merged", "マージ済み"],
-                   ["open", "Open"], ["closed", "クローズ"], ["no-pr", "PR なし"]];
+  const STATUS = { progress: "Progress", open: "Open", noissue: "NoIssue", closed: "Close" };
+  const FILTERS = [["all", "すべて"], ["attn", "対応が必要"], ["progress", "Progress"],
+                   ["open", "Open"], ["noissue", "NoIssue"], ["closed", "Close"]];
+  const PR_STATE = { OPEN: "Open", MERGED: "マージ", CLOSED: "クローズ" };
   const COLS = [
     { key: "hide", label: "非表示", width: 64 },
     { key: "conv", label: "会話", width: 70 },
@@ -164,7 +169,7 @@ const DATA = /*__CATCHUP_DATA__*/null;
   }
   const saved = load();
   const state = {
-    filter: saved.filter || "all",
+    filter: FILTERS.some(([k]) => k === saved.filter) ? saved.filter : "all",
     asc: saved.asc !== undefined ? saved.asc : false,
     stats: !!saved.stats,
     widths: saved.widths || {},
@@ -210,8 +215,8 @@ const DATA = /*__CATCHUP_DATA__*/null;
     meta.generated_at ? "生成 " + utc(meta.generated_at, true) : ""].filter(Boolean).join(" ・ ");
   const cnt = k => rows.filter(r => r.status === k).length;
   document.getElementById("counts").innerHTML = [
-    ["対応が必要", rows.filter(attn).length], ["マージ済み", cnt("merged")],
-    ["Open の PR", cnt("open")], ["PR なし", cnt("no-pr")], ["クローズ", cnt("closed")],
+    ["対応が必要", rows.filter(attn).length], ["Progress", cnt("progress")],
+    ["Open", cnt("open")], ["NoIssue", cnt("noissue")], ["Close", cnt("closed")],
   ].map(([l, n]) => `<span class="count">${l}<b>${n}</b></span>`).join("");
 
   // Filters
@@ -303,17 +308,21 @@ const DATA = /*__CATCHUP_DATA__*/null;
       case "issue":
         return r.issue
           ? `<td><a href="${esc(r.issue.url)}" target="_blank" rel="noopener" class="mono">#${r.issue.number}</a> ${esc(r.issue.title)}</td>`
-          : `<td class="dim">–</td>`;
+          : `<td><span class="no-issue">issue なし</span>${esc(r.title)}</td>`;
       case "pr": {
-        const p = r.pr;
-        const others = (r.other_prs || []).map(n => "#" + n).join(", ");
-        const link = p ? `<a href="${esc(p.url)}" target="_blank" rel="noopener" class="mono">#${p.number}</a>` : "";
-        const title = p && !r.issue ? " " + esc(p.title) : "";
-        const unpushed = (r.local_branches || []).filter(b => b !== r.branch);
-        const tag = b => (r.local_branches || []).includes(b) ? ` <span class="local-only">ローカルのみ</span>` : "";
-        const branch = r.branch ? `<span class="branch">${esc(r.branch)}${tag(r.branch)}</span>` : "";
-        const extra = unpushed.map(b => `<span class="branch">${esc(b)}${tag(b)}</span>`).join("");
-        return `<td>${link}${title}${branch}${extra}${others ? `<span class="branch">他の PR: ${esc(others)}</span>` : ""}</td>`;
+        // One line per PR / branch: "#xx (branch)", with the branch kept small.
+        const lines = (r.links || []).map(x => {
+          const pr = x.pr ? `<a href="${esc(x.url)}" target="_blank" rel="noopener" class="mono">#${x.pr}</a> <span class="pr-state">${esc(PR_STATE[x.state] || x.state || "")}</span> ` : "";
+          const br = x.branch ? `<span class="branch">(${esc(x.branch)})</span>` : "";
+          const lo = x.local_only ? ` <span class="local-only">ローカルのみ</span>` : "";
+          return `<div class="link">${pr}${br}${lo}</div>`;
+        });
+        const cs = r.commits || [];
+        if (cs.length) {
+          const tip = cs.map(c => c.sha + " " + c.subject).join("\n");
+          lines.push(`<div class="link" title="${esc(tip)}"><span class="branch">main へのコミット ${cs.length} 件</span></div>`);
+        }
+        return `<td>${lines.length ? `<div class="links">${lines.join("")}</div>` : `<span class="dim">–</span>`}</td>`;
       }
       case "status": {
         const flags = (r.flags || []).map(f => `<span class="flag">${esc(f)}</span>`).join("");
@@ -329,7 +338,7 @@ const DATA = /*__CATCHUP_DATA__*/null;
     return "<td></td>";
   }
   const TURN_COUNT = r => (r.stats && r.stats.turns) || 0;
-  const row_name = r => "#" + ((r.issue || r.pr || {}).number || "");
+  const row_name = r => r.issue ? "#" + r.issue.number : (r.title || r.id);
 
   function drawBody() {
     const cols = visibleCols();
@@ -360,7 +369,7 @@ const DATA = /*__CATCHUP_DATA__*/null;
       turnsError = "会話データ（turns.json）を読み込めませんでした。ファイルとして直接開いた場合は render --inline で作り直してください。";
     });
   }
-  const BASIS = { branch: "ブランチ一致", mention: "番号に言及" };
+  const BASIS = { branch: "ブランチ一致", mention: "番号に言及", session: "issue なしの会話" };
   function convRow(r, span) {
     let inner;
     if (turnsError) inner = `<div class="dim">${esc(turnsError)}</div>`;

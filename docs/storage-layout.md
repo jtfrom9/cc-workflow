@@ -28,7 +28,7 @@
 ## catch-up の収集結果
 
 `catch-up` スキルは実行ごとに `reports/<project>/<run-id>/` を作る。`<run-id>` は
-`<yymmdd>-<HHMMSS>`。`rows.json` は issue（＋紐づく PR）単位の状態・自動の印・Claude が書いた
+`<yymmdd>-<HHMMSS>`。`rows.json` は issue（＋紐づく PR・ブランチ）や issue の無い作業単位の状態・自動の印・Claude が書いた
 「対応が必要なこと」、`turns.json` は行ごとの会話（transcript の本文を含む）、`index.html` は
 それらを描いたページ。`<project>` は auto-review-loop と同じく起動時 cwd のベース名。
 古い run は不要なら削除してよい（`artifact-url` を消すと次回は新しい Artifact を作る）。
